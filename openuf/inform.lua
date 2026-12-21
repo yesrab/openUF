@@ -2298,8 +2298,15 @@ function M.build_json(st, cfg, ufhw)
 		-- button only with it, and the device's share is the `spectrum-scan`
 		-- cmd below -- a forced sweep and the survey counters, which this
 		-- hardware does (PROTOCOL-VALIDATION.md § RF scans).
+		-- Bit 0x1000000 is supportLockAp. The controller locks a client to an
+		-- AP by sending every OTHER AP a deny entry for it in macacl.*, which
+		-- the MAC Address Filter above already enforces (hostapd deny list;
+		-- verified on a two-AP site with a client locked to the other). The
+		-- bit itself only feeds the dashboard: without it every AP lock is
+		-- disabled site-wide with "Some access points do not meet the minimum
+		-- firmware requirement for the locking feature (UAP 5.76.0 or later)".
 		wifi_caps        = (dbg_caps and tonumber(dbg_caps.wifi_caps))
-			or (0x1C + ((M._airtime and M._airtime.supported()) and 0x20 or 0)
+			or (0x100001C + ((M._airtime and M._airtime.supported()) and 0x20 or 0)
 				+ ((M._sysinfo.ppsk_supported and M._sysinfo.ppsk_supported()) and 0x100000 or 0)
 				+ (M._backhaul and 0x801 or 0)),
 		-- Bit 0x40 (64): Device.supportAdvertisingDeviceNameInBeacon() in the

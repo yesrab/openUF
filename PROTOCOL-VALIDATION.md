@@ -1446,8 +1446,15 @@ openUF parses none of them. Claim both when the feature is built.
   class that breaks casting. Low priority.
 - **No callers in the controller**, so a bit does nothing: `supportMinRateCtrl` (`wifi_caps`
   `0x200`), `supportMultiAclList` (`0x400`), `supportRadiusMacAuth` (`0x1000`),
-  `supportHideChWidth` (`0x10000`), `supportZeroHandoff` (`0x2`), `supportLockAp`
-  (`0x1000000`), `supportsRoamTopologyStats` (`wifi_caps2` `0x2000`).
+  `supportHideChWidth` (`0x10000`), `supportZeroHandoff` (`0x2`),
+  `supportsRoamTopologyStats` (`wifi_caps2` `0x2000`).
+- **`supportLockAp` (`wifi_caps` `0x1000000`) is claimed.** The backend
+  doesn't read it, but the dashboard does: one AP without it disables AP locking for the
+  whole site ("Some access points do not meet the minimum firmware requirement for the
+  locking feature (UAP 5.76.0 or later)"). The lock itself needs nothing new: the
+  controller sends every other AP a `macacl` deny entry for the locked client, which the
+  MAC Address Filter already enforces (verified on a two-AP site: a client locked to one AP
+  is denied on every SSID of the other).
 
 The mesh bits (`wifi_caps` `0x1`/`0x800`) stay the subject of REVERSE-ENGINEERING.md's
 mesh investigation and are only ever claimed through `debug_caps`.
