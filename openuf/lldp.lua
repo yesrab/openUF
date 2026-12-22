@@ -21,31 +21,13 @@ local util = package.loaded["openuf.util"]
 -- Injectable: override in tests to return fixture lldpctl output
 M._run_cmd = util.capture
 
--- Injectable: override in tests to return fixture file contents
-M._read_file = util.read_file
-
 -- Injectable: override in tests to control elapsed time deterministically.
 M._time = os.time
 
--- Returns the local port's kernel ifindex (an integer), or nil if the
--- interface doesn't exist / /sys is unavailable (e.g. off-target tests).
---
--- Memoized for the life of the process: a netdev's ifindex is fixed for as
--- long as that netdev exists. This is read from the per-NEIGHBOUR record
--- builder, not the per-interface loop, so a port with two neighbours on it was
--- opening the same file twice for the same answer.
-M._port_idx_cache = {}
-function M._local_port_idx(port_name)
-	local hit = M._port_idx_cache[port_name]
-	if hit ~= nil then return hit or nil end
-	local s = M._read_file("/sys/class/net/" .. port_name .. "/ifindex")
-	local idx = s and tonumber(s:match("%d+")) or nil
-	-- `false` is "asked, and there is no such netdev" -- distinct from "not
-	-- asked yet", so a port that does not exist is not re-opened per neighbour
-	-- either.
-	M._port_idx_cache[port_name] = idx or false
-	return idx
-end
+-- Injectable: UCI binding (nil = require("uci")) and the command runner for
+-- lldpd's reload.
+M._uci = nil
+M._exec = os.execute
 
 -- Returns a table of LLDP neighbors, one entry per port/neighbor pair.
 -- Each entry: {port, local_port_idx, chassis_id, port_id, port_descr,
@@ -62,118 +44,195 @@ end
 -- test harnesses reset, and is never filled.
 M._neighbours_cache = nil
 
+-- Returns a table of LLDP neighbours, one entry per neighbour heard:
+-- {port, chassis_id, mac, port_id, port_descr, system_name, system_desc,
+--  capabilities}. `port` is the local netdev lldpd heard it on; `mac` is the
+-- address the neighbour's frames come from as far as LLDP says (its port id
+-- when that is a MAC, else its chassis id when that is), for a switch's
+-- address table to place it on a socket. {} without lldpd or neighbours.
 function M.neighbors()
 	return (M._neighbors_uncached())
 end
 
+-- `-f json0`, not `-f json`: json0 is lldpd's fixed-shape form, where every
+-- level is an array and every interface entry names its port and carries one
+-- neighbour. `-f json` keys interfaces and chassis by name and collapses a
+-- single entry to an object, so its shape depends on what was heard. The
+-- fixture tests/fixtures/lldpctl_json0.json is lldpd 1.0.22's (the APs').
+M.CMD = "lldpctl -f json0"
+
+-- First element of a json0 array, or {} -- lldpd emits a one-element array
+-- where it means a single value.
+local function first(v)
+	return type(v) == "table" and type(v[1]) == "table" and v[1] or {}
+end
+
+local function str(s) return type(s) == "string" and s or "" end
+
+-- A json0 leaf: {"value": "..."} wrapped in an array.
+local function value(v) return str(first(v).value) end
+
+-- The neighbour's MAC, from a json0 id ({"type": "mac", "value": ...}).
+local function id_mac(id)
+	local i = first(id)
+	return i.type == "mac" and util.is_mac(i.value) and i.value:lower() or nil
+end
+
 -- Returns the neighbour list and whether lldpd actually answered.
 function M._neighbors_uncached()
-	local output = M._run_cmd("lldpctl -f json")
+	local output = M._run_cmd(M.CMD)
 	if not output or output == "" then return {}, false end
 
 	local ok, data = pcall(cjson.decode, output)
-	if not ok or type(data) ~= "table" then return {}, false end
-
-	local result = {}
-
-	-- lldpctl -f json structure: {"lldp": {"interface": {...}}}
-	local lldp = data.lldp
-	if type(lldp) ~= "table" then return {}, false end
-
-	local ifaces = lldp.interface
-	if type(ifaces) ~= "table" then return {}, true end
-
-	-- ifaces can be a single object or array depending on lldpd version
-	local iface_list = {}
-	if ifaces[1] ~= nil then
-		iface_list = ifaces
-	else
-		iface_list = {ifaces}
+	if not ok or type(data) ~= "table" or type(data.lldp) ~= "table" then
+		return {}, false
 	end
-
-	for _, iface in ipairs(iface_list) do
-		-- Each interface may have one or more neighbors
-		local port_name = iface.name or ""
-		local neighbors = iface.neighbor
-		if type(neighbors) ~= "table" then
-			-- no neighbors on this port
-		elseif neighbors[1] ~= nil then
-			-- array of neighbors
-			for _, nbr in ipairs(neighbors) do
-				result[#result + 1] = M._parse_neighbor(port_name, nbr)
-			end
-		else
-			-- single neighbor
-			result[#result + 1] = M._parse_neighbor(port_name, neighbors)
+	-- {"lldp": [{}]} is lldpd's "no neighbours"; {"lldp": [{"interface":
+	-- [...]}]} lists them. Anything else is not an lldpd answer.
+	local root = data.lldp[1]
+	if type(root) ~= "table" then return {}, false end
+	local result = {}
+	for _, iface in ipairs(type(root.interface) == "table" and root.interface or {}) do
+		if type(iface) == "table" and type(iface.name) == "string" then
+			result[#result + 1] = M._parse_neighbor(iface)
 		end
 	end
-
 	return result, true
 end
 
--- Parse a single neighbor table from lldpctl JSON output.
-function M._parse_neighbor(port_name, nbr)
-	local chassis = type(nbr.chassis) == "table" and nbr.chassis or {}
-	local port    = type(nbr.port)    == "table" and nbr.port    or {}
+-- One json0 interface entry: the local port and the neighbour heard on it.
+function M._parse_neighbor(iface)
+	local chassis = first(iface.chassis)
+	local port    = first(iface.port)
 
-	-- chassis.id.value can be a MAC, IP or string
-	local chassis_id = ""
-	if type(chassis.id) == "table" then
-		chassis_id = chassis.id.value or ""
-	elseif type(chassis.id) == "string" then
-		chassis_id = chassis.id
-	end
-
-	local port_id = ""
-	if type(port.id) == "table" then
-		port_id = port.id.value or ""
-	elseif type(port.id) == "string" then
-		port_id = port.id
-	end
-
-	local sys_name = ""
-	if type(chassis.name) == "table" then
-		sys_name = chassis.name.value or ""
-	elseif type(chassis.name) == "string" then
-		sys_name = chassis.name
-	end
-
-	local sys_desc = ""
-	if type(chassis.descr) == "table" then
-		sys_desc = chassis.descr.value or ""
-	elseif type(chassis.descr) == "string" then
-		sys_desc = chassis.descr
-	end
-
-	local port_descr = ""
-	if type(port.descr) == "table" then
-		port_descr = port.descr.value or ""
-	elseif type(port.descr) == "string" then
-		port_descr = port.descr
-	end
-
-	-- Collect capability strings
 	local caps = {}
-	if type(chassis.capability) == "table" then
-		local cap_list = chassis.capability[1] ~= nil
-			and chassis.capability or {chassis.capability}
-		for _, cap in ipairs(cap_list) do
-			if cap.enabled and cap.type then
-				caps[#caps + 1] = cap.type
-			end
+	for _, cap in ipairs(type(chassis.capability) == "table" and chassis.capability or {}) do
+		if type(cap) == "table" and cap.enabled == true and type(cap.type) == "string" then
+			caps[#caps + 1] = cap.type
 		end
 	end
 
 	return {
-		port          = port_name,
-		local_port_idx = M._local_port_idx(port_name),
-		chassis_id    = chassis_id,
-		port_id       = port_id,
-		port_descr    = port_descr,
-		system_name   = sys_name,
-		system_desc   = sys_desc,
-		capabilities  = caps,
+		port         = iface.name,
+		chassis_id   = str(first(chassis.id).value),
+		mac          = id_mac(port.id) or id_mac(chassis.id),
+		port_id      = str(first(port.id).value),
+		port_descr   = value(port.descr),
+		system_name  = value(chassis.name),
+		system_desc  = value(chassis.descr),
+		capabilities = caps,
 	}
+end
+
+-- The netdevs lldpd should listen on: the board's wired ports. A socket that
+-- is its own netdev (DSA, a plain NIC) is named; a switch's sockets all reach
+-- the CPU through lan_cpueth, so that is named instead and the ARL tells them
+-- apart. Never the bridge: link-local frames stop at its ports (lldpd bound
+-- to br-lan sends but hears nothing). The firmware equally runs lldpd on its
+-- board's ports (U7LR 6.8.2 ubntbox: `lldpd -d -M4 -I <lldpd.interface.N>`).
+function M.wanted_interfaces(cfg)
+	local net = cfg and cfg.net
+	if type(net) ~= "table" then return {} end
+	local out, seen, switched = {}, {}, false
+	local function add(n)
+		if util.valid_ifname(n) and not seen[n] then
+			seen[n] = true
+			out[#out + 1] = n
+		end
+	end
+	for _, p in ipairs(type(net.ports) == "table" and net.ports or {}) do
+		if p.ifname then add(p.ifname) elseif p.swport then switched = true end
+	end
+	if switched or #out == 0 then add(net.lan_cpueth) end
+	return out
+end
+
+local function as_set(v)
+	local set, n = {}, 0
+	if type(v) == "string" then
+		for w in v:gmatch("%S+") do if not set[w] then set[w] = true n = n + 1 end end
+	elseif type(v) == "table" then
+		for _, w in ipairs(v) do if not set[w] then set[w] = true n = n + 1 end end
+	end
+	return set, n
+end
+
+-- Injectable: whether a netdev is a bridge.
+M._is_bridge = function(name)
+	local f = io.open("/sys/class/net/" .. name .. "/bridge/bridge_id", "r")
+	if f then f:close() return true end
+	return false
+end
+
+-- Point lldpd at the board's ports (wanted_interfaces), once at daemon start,
+-- and take its chassis id from the identity netdev (net.lan_cpueth, whose MAC
+-- the controller adopted). Without cid_interface lldpd advertises the MAC of
+-- whichever port it finds first: on the Archer C5 that is eth0, not the
+-- adopted eth1, so a neighbour learns a MAC no device record carries. A UniFi
+-- AP has one MAC on every interface and cannot show that.
+--
+-- Read-and-compare: a device already set up so writes nothing and reloads
+-- nothing; lldpd not installed (no lldpd.config) is left alone. lldpd's reload
+-- re-applies its interface pattern without a restart, and restarts it when
+-- cid_interface changed (that option is in the init script's restart hash,
+-- since -C is a command-line flag). True when it changed a setting.
+--
+-- Two rules of this tree on top of upstream's (b0e54a5, 22f611c):
+--   * A map with no socket netdevs whose lan_cpueth names the bridge itself
+--     (the DSA presets: lan_cpueth = "br-lan") would bind lldpd to the one
+--     netdev it hears nothing on. Which sockets it should be is not known, so
+--     lldpd's own interface list is left alone rather than narrowed to that.
+--   * setup.sh and openuf-convert.sh write cid_interface as the UCI network
+--     name (net.lan_name), which lldpd's init script resolves to the same L3
+--     device ensure_bridge_identity pins the adopted MAC on. That value is
+--     right already and is not rewritten, or the two would take turns.
+function M.ensure_interfaces(cfg)
+	local want = M.wanted_interfaces(cfg)
+	for _, n in ipairs(want) do
+		if M._is_bridge(n) then want = {} break end
+	end
+	local cid = cfg and cfg.net and cfg.net.lan_cpueth
+	if not util.valid_ifname(cid) then cid = nil end
+	if #want == 0 and not cid then return false end
+	local u = M._uci
+	if not u then
+		local ok, mod = pcall(require, "uci")
+		if not ok then return false end
+		u = mod
+	end
+	local cursor = u.cursor()
+	if cursor:get("lldpd", "config") == nil then return false end
+	local said = {}
+	if #want > 0 then
+		local have = cursor:get("lldpd", "config", "interface")
+		local have_set, have_n = as_set(have)
+		local same = have_n == #want
+		for _, n in ipairs(want) do same = same and have_set[n] == true end
+		if not same then
+			cursor:set("lldpd", "config", "interface", want)
+			said[#said + 1] = ("listens on %s (was %s)"):format(table.concat(want, " "),
+				type(have) == "table" and table.concat(have, " ") or tostring(have or "every port"))
+		end
+	end
+	if cid then
+		local have = cursor:get("lldpd", "config", "cid_interface")
+		local have_set, have_n = as_set(have)
+		local lan_name = cfg.net.lan_name
+		if not (have_n == 1 and (have_set[cid] or (lan_name and have_set[lan_name]))) then
+			cursor:set("lldpd", "config", "cid_interface", cid)
+			said[#said + 1] = ("takes its chassis id from %s (was %s)"):format(cid,
+				type(have) == "table" and table.concat(have, " ") or tostring(have or "the first port"))
+		end
+	end
+	if #said == 0 then return false end
+	local ok, committed = pcall(cursor.commit, cursor, "lldpd")
+	if not ok or committed == false then
+		io.stderr:write("lldp: uci commit lldpd failed\n")
+		return false
+	end
+	M._exec("/etc/init.d/lldpd reload >/dev/null 2>&1")
+	io.stderr:write("lldp: lldpd " .. table.concat(said, ", ") .. "\n")
+	return true
 end
 
 return M

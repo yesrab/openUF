@@ -688,6 +688,24 @@ function M.wlan_clear(radio)
 	cursor:commit("wireless")
 end
 
+-- "Show Access Point Name in Beacon": the hostapd vendor_elements hex of the
+-- firmware's own element, or nil without a name. U6-LR 6.7.54 (`ubntbox`, the
+-- ax_wifi.ko driver): ubntbox hex-encodes resolv.host.1.name into
+-- `iwpriv <bss> set ubnt_ad_ap_name=` for each WLAN with advertise_ap_name on
+-- (empty when it is off), and the driver beacons
+--   dd <n+4> | 00 15 6d (Ubiquiti) | 01 | the name's n bytes,
+-- n cut at 124. No name, no element: the firmware has no stand-in. Not the
+-- WPS Device Name, which OpenWrt emits only with WPS itself turned on.
+M.AP_NAME_MAX = 124
+
+function M.ap_name_ie_hex(name)
+	if type(name) ~= "string" or name == "" then return nil end
+	name = name:sub(1, M.AP_NAME_MAX)
+	local hex = {}
+	for i = 1, #name do hex[i] = ("%02x"):format(name:byte(i)) end
+	return ("dd%02x00156d01"):format(#name + 4) .. table.concat(hex)
+end
+
 -- Every VLAN id one vap_table entry needs an L2 for: the WLAN's own, plus the
 -- VLAN of each private pre-shared key. Sorted, no duplicates.
 function M.vap_vlan_ids(vap)
@@ -1945,11 +1963,18 @@ function M.rf_config(radio, htmode, chan, txpwr, minrssi_enabled, minrssi_raw, r
 		for _, c in ipairs(policy.channels) do policy_list[#policy_list + 1] = tostring(c) end
 	end
 	local allowed = nil
-	if acs_blacklist and on_auto then
+	-- On 2.4 GHz the firmware narrows further (U7LR 6.8.2 ubntbox, the
+	-- blklst writer; upstream 345b25d): its driver's ACS considers only 1, 6
+	-- and 11, also when no blacklist is pushed, and opens the whole band only
+	-- when the blacklist names all three. The blacklist is then taken off
+	-- whichever set that leaves. So a 2.4 GHz radio on Auto gets 1/6/11 minus
+	-- the blacklist even with no blacklist at all; before, hostapd's ACS was
+	-- free to settle on 3 or on 13. The board's own list still wins below.
+	if on_auto then
 		local section = {
 			band    = cursor:get("wireless", radio, "band"),
 			hwmode  = cursor:get("wireless", radio, "hwmode"),
-			channel = cursor:get("wireless", radio, "channel") or chan,
+			channel = current,
 		}
 		-- band_for_device falls back to the channel number, and its documented
 		-- trap is that "auto" is not one: it answers "na" for a 2.4 GHz radio
@@ -1960,37 +1985,42 @@ function M.rf_config(radio, htmode, chan, txpwr, minrssi_enabled, minrssi_raw, r
 		-- channel that is actually a number.
 		local bl_band = (section.band or section.hwmode or tonumber(section.channel))
 			and band_for_device(section) or nil
-		local caps = bl_band and M.phy_caps()[bl_band]
+		local caps = (acs_blacklist or bl_band == "ng") and bl_band and M.phy_caps()[bl_band]
 		local legal = caps and caps.channels
-		if not legal then
+		if not (acs_blacklist or bl_band == "ng") then
+			-- 5/6 GHz with no blacklist: nothing narrows the band.
+		elseif not legal then
 			-- Unknown channel set (no `iw`, unparseable output): leave ACS
 			-- alone. A guessed candidate list can contain nothing the radio
 			-- can actually use, and an ACS with no usable candidate is a radio
 			-- that does not come up -- strictly worse than ignoring the
-			-- blacklist.
-			io.stderr:write(string.format(
-				"openuf: %s: cannot read the %s channel list -- ignoring the"
-				.. " controller's channel blacklist\n", tostring(radio),
-				bl_band or "radio's own"))
+			-- blacklist. Said only when there is a blacklist to ignore.
+			if acs_blacklist then
+				io.stderr:write(string.format(
+					"openuf: %s: cannot read the %s channel list -- ignoring the"
+					.. " controller's channel blacklist\n", tostring(radio),
+					bl_band or "radio's own"))
+			end
 		else
 			local blocked = {}
-			for _, ch in ipairs(acs_blacklist) do blocked[ch] = true end
-			local keep, dropped = {}, 0
+			for _, ch in ipairs(acs_blacklist or {}) do blocked[ch] = true end
+			local only = bl_band == "ng" and not (blocked[1] and blocked[6] and blocked[11])
+				and {[1] = true, [6] = true, [11] = true} or nil
+			local keep = {}
 			for _, ch in ipairs(legal) do
-				if blocked[ch] then
-					dropped = dropped + 1
-				else
+				if not blocked[ch] and (not only or only[ch]) then
 					keep[#keep + 1] = tostring(ch)
 				end
 			end
-			if dropped == 0 then
-				-- The blacklist names nothing this radio could have used anyway,
-				-- because the regdomain already excludes it: no narrowing at all,
-				-- so the band's whole list is not churned into UCI every push.
+			if #keep == #legal then
+				-- Nothing this radio could have used is excluded (the
+				-- regdomain already withholds what the blacklist names): no
+				-- narrowing at all, so the band's whole list is not churned
+				-- into UCI every push.
 			elseif #keep == 0 then
 				io.stderr:write(string.format(
-					"openuf: %s: the controller blacklists every %s channel this"
-					.. " radio has -- leaving auto-channel unrestricted\n",
+					"openuf: %s: the controller's channel blacklist leaves no %s"
+					.. " channel this radio has -- leaving auto-channel unrestricted\n",
 					tostring(radio), tostring(bl_band)))
 			else
 				allowed = keep
@@ -2117,7 +2147,14 @@ end
 -- contract firewall.lua keeps. (WiFi Speed Limit is per client, so it needs
 -- the stations: inform's _shaper_resync applies it every heartbeat from the
 -- openuf_ratelimit_* stamps, see shaper.lua.)
-local function reconcile_runtime(entries)
+--
+-- wanted says whether any WLAN asks for either mode, resolvable or not: it is
+-- what tells M.blocker_resync that a later rebuild is worth looking for. The
+-- radios whose VAPs the entries were resolved on are recorded with it, from
+-- the same netifd answer (see M.blocker_resync).
+local function reconcile_runtime(entries, wanted)
+	M._bcfilt_wanted = wanted and true or false
+	M._bcfilt_radios = wanted and M.settled_radios() or nil
 	local bcfilter = get_bcfilter()
 	if bcfilter then
 		local rules = {}
@@ -2532,6 +2569,22 @@ function M.apply_config(resp, cfg, opts)
 					extra.radius_das_client =
 						vap.radius.das.client .. " " .. vap.radius.das.secret
 					extra.radius_das_port = vap.radius.das.port
+					-- Behind the dispatcher (client 127.0.0.1): its port and
+					-- the RADIUS servers it takes requests from, as
+					-- "<cidr> <secret>", for das_plan().
+					local d = vap.radius.das.dispatch
+					if d then
+						local from = {}
+						for _, c in ipairs(d.from) do from[#from + 1] = c.cidr .. " " .. c.secret end
+						extra.openuf_das_dispatch = d.port
+						extra.openuf_das_from = from
+						-- The direct shape's own port and client, kept
+						-- answering by the dispatcher (das.sync_legacy).
+						if d.legacy then
+							extra.openuf_das_legacy = d.legacy.port .. " "
+								.. d.legacy.ip .. " " .. d.legacy.secret
+						end
+					end
 				end
 			end
 			-- RADIUS MAC authentication. macaddr_acl=2 is hostapd's "ask the
@@ -2739,7 +2792,15 @@ function M.apply_config(resp, cfg, opts)
 			-- without it the controller lists it as a rogue impersonating the
 			-- network). Removed when the identity MAC is unknown rather than
 			-- left announcing a stale one.
-			extra.vendor_elements = (opts and opts.peer_ie) or M.DELETE
+			--
+			-- "Show Access Point Name in Beacon" rides the same option: hostapd
+			-- takes one vendor_elements blob per BSS, for beacons and probe
+			-- responses alike.
+			local ies = {(opts and opts.peer_ie) or nil}
+			if vap.advertise_ap_name then
+				ies[#ies + 1] = M.ap_name_ie_hex(opts and opts.device_name)
+			end
+			extra.vendor_elements = #ies > 0 and table.concat(ies) or M.DELETE
 			if vap.hide_ssid ~= nil then
 				-- "Hide WiFi Name": leave the SSID out of beacons (clients must
 				-- know the name to associate). OpenWrt's wifi-iface option is
@@ -2789,33 +2850,6 @@ function M.apply_config(resp, cfg, opts)
 			end
 			if vap.ratelimit_up_kbps then
 				extra.openuf_ratelimit_up = vap.ratelimit_up_kbps
-			end
-			if vap.advertise_ap_name then
-				-- "Show Access Point Name in Beacon" -- CONFIRMED (via
-				-- decompiling the controller) to require a device-reported
-				-- wifi_caps2 capability bit before the controller even
-				-- pushes this field at all; see inform.lua's build_json
-				-- for that side. There's no standalone "put this string in
-				-- a beacon IE" hostapd option, but there IS a real,
-				-- standard mechanism for broadcasting a human-readable
-				-- device name in every beacon: the Wi-Fi Alliance WPS/WSC
-				-- information element's Device Name attribute, which
-				-- hostapd includes automatically once WPS is active
-				-- (confirmed via hostapd's own README-WPS and OpenWrt's
-				-- documented wifi-iface options: wps_device_name maps
-				-- directly to hostapd's device_name). ap_setup_locked=1 is
-				-- a standard hostapd/WPS hardening flag that disables
-				-- PIN-based external registrar enrollment -- set
-				-- unconditionally here to minimize the WPS surface this
-				-- opens to only what's needed for the name broadcast,
-				-- since no push-button/PIN config method is ever enabled.
-				-- NOT independently confirmed against genuine Ubiquiti
-				-- hardware (no real device available to capture from) --
-				-- this is the standards-based mechanism for the stated
-				-- goal, not a verified replica of Ubiquiti's own
-				-- implementation.
-				extra.wps_device_name = (opts and opts.device_name) or "openUF"
-				extra.ap_setup_locked = "1"
 			end
 			-- NOT written: SAE anti-clogging / sync time. Both are real
 			-- hostapd config keys, but OpenWrt exposes neither as a
@@ -2934,10 +2968,17 @@ function M.apply_config(resp, cfg, opts)
 		end
 	end
 	-- Everything the loop staged, in one rewrite of /etc/config/wireless.
-	wcursor:commit("wireless")
+	-- libuci answers a failed commit with false and a message rather than a
+	-- raise; without the check the reload below would bring the OLD config
+	-- back up and the push would count as applied (inform's _provision_wifi
+	-- retries a raise as a full provision).
+	local committed, commit_err = wcursor:commit("wireless")
 	do
 		local plugins = get_plugins()
 		if plugins and plugins.end_pass then plugins.end_pass() end
+	end
+	if committed == false then
+		error("uci commit wireless failed: " .. tostring(commit_err))
 	end
 
 	-- A VLAN no WLAN uses may still be wanted by a wired port assigned to it
@@ -3017,22 +3058,34 @@ function M.apply_config(resp, cfg, opts)
 	-- after the reload: the rules key off each VAP's live netdev name, which
 	-- only exists (and can change) once netifd has brought the interfaces
 	-- back up.
-	local entries = {}
-	for _, vap in ipairs(vap_table) do
-		if vap.ssid and vap.radio then
-			-- An OWE transition VAP has two netdevs, and both get the rules.
-			for _, ifname in ipairs(M.get_ifnames_for_vap(vap.radio, vap.ssid)) do
-				entries[#entries + 1] = {
-					ifname           = ifname,
-					bcfilt_enabled   = vap.bcfilt_enabled,
-					bcfilt_macs      = vap.bcfilt_macs,
-					bcfilt_bypass    = vap.bcfilt_bypass,
-					mcast_suppressor = vap.mcast_suppressor,
-				}
+	--
+	-- netifd brings the reloaded radios back up asynchronously, and a radio
+	-- still being set up lists its VAPs with no netdev yet, so their rules
+	-- cannot be built here: M.blocker_resync adds them on the heartbeat after
+	-- netifd marks the radio up. One lookup pass, so the netdevs and the
+	-- radios recorded as settled come from the same netifd answer.
+	local own_pass = M.begin_pass()
+	local ok_bc, err_bc = pcall(function()
+		local entries, wanted = {}, false
+		for _, vap in ipairs(vap_table) do
+			if vap.ssid and vap.radio then
+				wanted = wanted or vap.bcfilt_enabled or vap.mcast_suppressor or false
+				-- An OWE transition VAP has two netdevs, and both get the rules.
+				for _, ifname in ipairs(M.get_ifnames_for_vap(vap.radio, vap.ssid)) do
+					entries[#entries + 1] = {
+						ifname           = ifname,
+						bcfilt_enabled   = vap.bcfilt_enabled,
+						bcfilt_macs      = vap.bcfilt_macs,
+						bcfilt_bypass    = vap.bcfilt_bypass,
+						mcast_suppressor = vap.mcast_suppressor,
+					}
+				end
 			end
 		end
-	end
-	reconcile_runtime(entries)
+		reconcile_runtime(entries, wanted)
+	end)
+	if own_pass then M.end_pass() end
+	if not ok_bc then error(err_bc, 0) end
 end
 
 -- Radio options only openUF writes, deleted outright on Forget, and the
@@ -3092,7 +3145,7 @@ function M.forget()
 	M._run_cmd("wifi reload")
 	M._ws_cache   = nil
 	M._pass_cache = nil
-	reconcile_runtime({})
+	reconcile_runtime({}, false)
 end
 
 -- Reapply the Multicast and Broadcast Blocker from UCI.
@@ -3110,10 +3163,14 @@ end
 -- Called at startup by inform.M.run, alongside the blocked-client and LED
 -- reconciliation, and for the same reason. Returns the number of managed VAPs
 -- it found, for the caller's log line.
-function M.reapply_runtime_rules()
+--
+-- In a lookup pass of its own unless the caller has one open (the heartbeat's
+-- M.blocker_resync), so the netdevs and the settled radios recorded with them
+-- come from one netifd answer.
+local function reapply_from_uci()
 	local uci = get_uci()
 	local cursor = uci.cursor()
-	local entries = {}
+	local entries, wanted = {}, false
 	cursor:foreach("wireless", "wifi-iface", function(s)
 		local name = s[".name"]
 		if not name or name:sub(1, #OPENUF_PREFIX) ~= OPENUF_PREFIX then return end
@@ -3121,6 +3178,7 @@ function M.reapply_runtime_rules()
 		-- teardown: the reload that disabled it took its interface, and with it
 		-- every qdisc and every nft rule that named it.
 		if s.disabled == "1" then return end
+		wanted = wanted or s.openuf_bcfilt == "1" or s.openuf_mcast_suppress == "1"
 		local ok_if, ifnames = pcall(M.get_ifnames_for_vap, s.device, s.ssid)
 		if not ok_if then return end
 		local macs = {}
@@ -3144,8 +3202,16 @@ function M.reapply_runtime_rules()
 			}
 		end
 	end)
-	reconcile_runtime(entries)
+	reconcile_runtime(entries, wanted)
 	return #entries
+end
+
+function M.reapply_runtime_rules()
+	local own_pass = M.begin_pass()
+	local ok, res = pcall(reapply_from_uci)
+	if own_pass then M.end_pass() end
+	if not ok then error(res, 0) end
+	return res
 end
 
 -- ─── Read helpers (for inform payload builder) ───────────────────────────────
@@ -3305,6 +3371,60 @@ local function wireless_status()
 	return status
 end
 
+-- The radios netifd has finished setting up, as a sorted space-joined list of
+-- their names, and whether any radio is still being set up or torn down.
+--
+-- netifd (/lib/netifd/wireless-device.uc on 25.12) resets a radio's
+-- per-interface data when it starts setting it up -- which a `wifi reload`
+-- with changed config does at once, inside the `ubus call network reload` it
+-- issues -- and re-reports each netdev name as hostapd brings it up. Its
+-- status says which state a radio is in: `pending` while setting up or
+-- tearing down, `up` once done. So a VAP's name is final only on a radio that
+-- is up and not pending, and only those are listed. An unanswered status is
+-- "", nothing settled.
+function M.settled_radios()
+	local status = wireless_status()
+	local up, pending = {}, false
+	if type(status) == "table" then
+		for name, r in pairs(status) do
+			if type(r) == "table" then
+				if r.pending then pending = true
+				elseif r.up then up[#up + 1] = name end
+			end
+		end
+	end
+	table.sort(up)
+	return table.concat(up, " "), pending
+end
+
+-- Rebuild the Multicast and Broadcast Blocker once netifd has finished
+-- bringing up a radio it had not finished when the ruleset was last built.
+--
+-- UniFi firmware applies the blocker as part of creating each VAP
+-- (ubntbox, U7LR 6.8.2): it can never be missing on a VAP that is up. Here
+-- the ruleset is built by name, and a name exists only once netifd reports it,
+-- which after a push's `wifi reload` or at boot is seconds later. Built
+-- before that, a VAP got no rule and kept none until the daemon restarted.
+--
+-- Called every heartbeat inside inform's lookup pass, it costs nothing when no
+-- WLAN asks for the blocker, and otherwise a walk over the netifd status the
+-- heartbeat reads anyway. It rebuilds only when the set of settled radios
+-- differs from the one the ruleset was built on, and never while a radio is
+-- still pending. A WLAN going down and up (wlansched.set_bss) needs no
+-- rebuild: the rules match on the netdev's name, which that keeps. Returns
+-- true when it rebuilt.
+M._bcfilt_wanted = false
+M._bcfilt_radios = nil
+function M.blocker_resync()
+	if not M._bcfilt_wanted then return false end
+	local radios, pending = M.settled_radios()
+	if pending or radios == M._bcfilt_radios then return false end
+	io.stderr:write("bcfilter: radios up (" .. (radios ~= "" and radios or "none")
+		.. ") -- rebuilding Multicast and Broadcast Blocker\n")
+	M.reapply_runtime_rules()
+	return true
+end
+
 -- The second netdev of an Enhanced Open transition section, or nil.
 --
 -- owe_transition=1 makes the generator bring up TWO BSSes from one section:
@@ -3318,15 +3438,13 @@ local function owe_transition_ifname(iface)
 	local on = type(iface.config) == "table" and iface.config.owe_transition
 	if not (on == true or on == 1 or on == "1") then return nil end
 	-- Interpolated into a shell command line.
-	if type(iface.ifname) ~= "string" or not iface.ifname:match("^[%w%-%._]+$") then
-		return nil
-	end
+	if not util.valid_ifname(iface.ifname) then return nil end
 	local cjson = get_cjson()
 	if not cjson then return nil end
 	local out = M._popen("ubus call hostapd bss_info '{\"iface\":\"" .. iface.ifname .. "\"}'")
 	local ok, info = pcall(cjson.decode, out or "")
 	local peer = ok and type(info) == "table" and info.owe_transition_ifname
-	if type(peer) == "string" and peer:match("^[%w%-%._]+$") and peer ~= iface.ifname then
+	if util.valid_ifname(peer) and peer ~= iface.ifname then
 		return peer
 	end
 	return nil
@@ -3476,6 +3594,28 @@ function M.wlanconf_ifnames(ids)
 		end
 	end)
 	return out
+end
+
+-- The RADIUS DAS dispatcher's plan (das.lua), read back from what
+-- apply_config wrote: its port, and per enabled openUF VAP behind it
+-- {device, ssid, nas_id (nil: the BSSID), port (hostapd's), secret
+-- (hostapd's), from = {"<cidr> <secret>", ...}}. nil port when none is.
+function M.das_plan()
+	local port, out = nil, {}
+	each_iface(function(s)
+		if s.disabled == "1" or not s.openuf_wlanconf_id or not s.openuf_das_dispatch then return end
+		local secret = type(s.radius_das_client) == "string"
+			and s.radius_das_client:match("^127%.0%.0%.1 (.+)$")
+		local hport = tonumber(s.radius_das_port)
+		if not (secret and hport) then return end
+		port = port or tonumber(s.openuf_das_dispatch)
+		local from = s.openuf_das_from
+		if type(from) ~= "table" then from = {from} end
+		out[#out + 1] = {device = s.device, ssid = s.ssid, nas_id = s.nas_identifier,
+			port = hport, secret = secret, from = from,
+			legacy = type(s.openuf_das_legacy) == "string" and s.openuf_das_legacy or nil}
+	end)
+	return port, out
 end
 
 -- Every enabled openUF VAP with a WiFi Blackout Schedule, as {ifnames =,
@@ -3723,7 +3863,7 @@ function M.get_vap_table()
 				_ifnames      = {},
 			}
 			local ifname = M.ifname_for_section(s[".name"])
-			if ifname and ifname:match("^[%w%-%._]+$") then
+			if util.valid_ifname(ifname) then
 				if s.openuf_backhaul == "downlink" then
 					rec._ifnames[1] = ifname
 					local info = M._popen("iw dev " .. ifname .. " info") or ""

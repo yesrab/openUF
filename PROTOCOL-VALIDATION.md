@@ -1451,9 +1451,10 @@ openUF parses none of them. Claim both when the feature is built.
 - **`supportLockAp` (`wifi_caps` `0x1000000`) is claimed.** The backend
   doesn't read it, but the dashboard does: one AP without it disables AP locking for the
   whole site ("Some access points do not meet the minimum firmware requirement for the
-  locking feature (UAP 5.76.0 or later)"). The lock itself needs nothing new: the
-  controller sends every other AP a `macacl` deny entry for the locked client, which the
-  MAC Address Filter already enforces (verified on a two-AP site: a client locked to one AP
+  locking feature (UAP 5.76.0 or later)"). The controller sends every other AP a `macacl`
+  entry of type `lock2ap` for the locked client; since 2026-12-22 the parser denies those
+  under either filter policy, as the firmware's separate list does (before, an Allow filter
+  would have let the locked client in). With a deny filter or none it was already enforced (verified on a two-AP site: a client locked to one AP
   is denied on every SSID of the other).
 
 The mesh bits (`wifi_caps` `0x1`/`0x800`) stay the subject of REVERSE-ENGINEERING.md's
@@ -2445,6 +2446,83 @@ The commits, in order:
 | `dcfe0df` | HTTP 503 waits the cap at once; 404 on an unadopted device keeps the cadence, logged once | Adopted; the guest-selfrun line of that hunk left out |
 | `db5e92b` | The set-adopt form Network 10.6 is reported to send (absolute path, trailing device MAC; a foreign MAC refused) | Adopted (clean). Relevant here: both APs adopt into a 10.6 UCG Ultra and AP2's bootstrap adoption is the open item of 2026-10-25 |
 
+## Adopted from upstream (jonasevcik/openUF), 2026-12-22
+
+Seventh review, covering upstream's 31 commits of 14 November – 21 December 2026
+(`db5e92b..ccb1229`, tag `v0.14.0`), re-implemented commit by commit in upstream's order as in the
+earlier syncs. The suite went from 1450 to 1509 tests. **Every measurement below is upstream's**
+(their Archer C5 and Xiaomi AX3000T against their controllers, and their firmware reads); nothing
+in this section has run on a device of this fork yet.
+
+| Upstream | What changed here | Their evidence |
+|---|---|---|
+| `8632653` | `radio_caps2`, `wpa3` and `owe` are reported for a radio with no live interface too, so the controller does not withdraw WPA3/OWE WLANs from a radio that is momentarily down | Their capture |
+| `e9f9bce` | A plain open WLAN pushed with `wpa3.support=true` and `wpa3.transition=false` is Enhanced Open (OWE) only; a WEP WLAN is skipped rather than brought up open. **This tree's gate on top:** on a hostapd with no OWE (`sysinfo.owe_supported() == false`) the WLAN stays the open network it was before the change, with a log line, instead of disappearing | Firmware read |
+| `29b15d5` | `apply_config` checks the `uci commit` and raises; a failed WiFi apply is retried once as a full provision | Firmware read |
+| `bbc59a8` | `state.json` is written through a per-process temp file (`state.json.tmp.<pid>`), so two savers cannot rename each other's half-written file. The checked write and the mode were already here | — |
+| `b895c87` | An inform response is bounded at 1 MiB, as read and as decompressed (native zlib and `inflate.lua` alike; `inflate.MAX_OUTPUT` was 8 MiB) | — |
+| `dc2c876` | A WLAN's VLAN netdevs are brought back up with its BSS after a schedule blackout or a selfrun | Their APs |
+| `f99cd1e` | The client blocker is rebuilt once netifd has the reloaded radios up (`blocker_resync`, `settled_radios`) | Their APs |
+| `d03d04a` (half) | `announce.get_ip` is memoised on the text of `/proc/net/fib_trie`: an unchanged address costs a file read, not a fork. **Not adopted:** "send no inform without an address" -- this tree keeps informing with its last known address (user's decision, 2026-12-22) | — |
+| `eee1eb4` | The inform packet is refused on a wrong version, a payload length that does not match the header, a cipher mode other than the one in use, or a GCM payload shorter than its tag; every interface name and MAC spliced into a shell command is validated first; the syswrapper drops `./` from `package.path` | — |
+| `59fda8b`, `f6632f7` | `install.sh` restarts a running daemon on re-install; `wpad` is enabled before it is restarted after the swap; a failed `ip addr add` of the static fallback is reported, and only what was applied is recorded | — |
+| `b0e54a5`, `22f611c` | LLDP reads `lldpctl -f json0` (lldpd's stable shape: arrays everywhere), reports the neighbour's port under the socket's own `port_idx`, and at start points lldpd at the board's ports and takes its chassis id from the identity netdev. **This tree's rules on top:** the neighbour list is still read every heartbeat (upstream's 60 s cache is not adopted); a map whose only wanted netdev is the bridge leaves lldpd's interface list alone; a `cid_interface` the installer already set to the LAN network name is kept | Their C5: lldpd took the wrong port's MAC as chassis id |
+| `8769162` | "Show Access Point Name in Beacon" works: the name goes out in the firmware's own vendor element (`dd <n+4> 00 15 6d 01 <name>`, cut at 124 bytes) through `vendor_elements`, replacing the WPS device-name approach that never reached a beacon. The name is cleaned as the firmware's `sanitize_cfg` does; an empty one becomes `UBNT` | Read from U6-LR 6.7.54 (plaintext image); not seen on air there either |
+| `256b760` | Lock to AP: a `macacl` entry of type `lock2ap` is denied under any policy (added to a deny list, removed from an allow list). The capability bit was already claimed here | Their lab: 10.6.106, two openUF APs, all three shapes |
+| `9711ad1` | The pushed guest rules (`GUESTIN`/`GUESTOUT`) are replayed as nftables rules whether the portal is on or off. Before, a guest WLAN without the portal was not restricted at all | 10.6.106 decompile and their captures |
+| `437f31f` | RADIUS Dynamic Authorization through a dispatcher: see below | Their lab, no production RADIUS server |
+| `345b25d` | A 2.4 GHz radio on Auto picks from channels 1, 6 and 11 (minus the site's blacklist), and from the whole band only when all three are blacklisted. Written to UCI `channels` as before; a board's own `policy.channels` still wins | Read from U7LR 6.8.2 `ubntbox` |
+| `82bf451` | A DSA VLAN bridge that holds a socket is VLAN-aware, and its hosts get host entries on the uplink bridge: see `docs/agents/network-and-switch.md` | Their AX3000T: a device on a moved socket could not send unicast to the gateway (217499 of 217499 frames filtered); 5/5 pings after |
+| `7535189` | A fresh `u6iw` identity starts at firmware `8.8.16.20189` | The firmware catalog |
+| `15c7cbf`, `eccf434` | The pre-commit leak check is case-insensitive and catches bare 12-digit MACs (`docs/agents/upstream.md`) | — |
+
+Already here before the review, in this tree's own form: `fd29ec8` (DHCP client stopped on a static
+push), `bd04c56` (empty Allow list denies everyone), `4ac0cb4` (short discovery datagrams),
+`0e6bbde` (nft set caps), `c84dea9` (STUN re-resolve), `a77e342` (bootstrap login under dropbear).
+
+**Not adopted: DNS Assistance** (`3e70d51`, `40f8380`). It runs a private dnsmasq on the AP and
+rewrites clients' DNS at the bridge. openUF here emulates an access point only and does nothing
+the gateway and controller are not aware of, so this stays out.
+
+### RADIUS Dynamic Authorization: the dispatcher, and the old port kept
+
+The firmware does not let hostapd answer the RADIUS server itself. With `aaa.radius.dad.status`
+on, one daemon listens on `aaa.radius.dad.port` (3799), takes a Disconnect or CoA request from any
+client in `aaa.<n>.radius.dad.client.<k>` (CIDR + secret), finds the WLAN by NAS-Identifier and
+hands the request to that WLAN's hostapd. `das.lua` is upstream's port of that (served from the
+inform loop's idle wait, no second process): hostapd's only DAS client is `127.0.0.1`, and requests
+are re-signed when the sender's secret is not hostapd's.
+
+Upstream's trade was that hostapd's own port (`aaa.<n>.radius.das.port`, 3800 + the WLAN index)
+stops answering the RADIUS server, since hostapd takes exactly one DAS client. **This tree keeps
+both** (its own addition, not the firmware's): in dispatcher mode hostapd moves 10000 above the
+pushed port and the dispatcher listens on the pushed port as well, accepting there only what
+hostapd accepted before -- the direct shape's one client (`radius.das.client`) with
+`radius.das.secret` -- and answering from the port the request came in on. A RADIUS server
+configured against the old port keeps working after the update; one moved to 3799 works too. A
+push without the dispatcher keys configures hostapd exactly as before. Unit-tested with packets
+built independently of the module; **no RADIUS server has sent a request to either port on real
+hardware**, here or upstream.
+
+### 802.11r on UniFi 6.x firmware (upstream `ccb1229`)
+
+Upstream's read of U7PG2 6.8.2 (`ubntbox` and `wpad` disassembled) agrees with what
+d-malinowski's translator already does here (§ 802.11r with genuine UniFi APs), and adds the
+firmware side of it:
+
+- `ubntbox` writes wildcard key holders keyed with `aaa.<n>.iapp_key`
+  (`r0kh=ff:ff:ff:ff:ff:ff * <key>`, `r1kh=00:00:00:00:00:00 00:00:00:00:00:00 <key>`) and no
+  `r1_key_holder`, so the R1KH-ID is the BSSID as in stock hostapd.
+- `wpad` carries the PMK-R1 exchange on hostapd's RRB-OUI frames (ethertype 0x88b7) with 12 bytes
+  added after the type byte: source AP, destination AP. That is the whole framing difference.
+- Unicast RRB frames are addressed by learning: a 32-entry table of the Ethernet source of every
+  source AP heard; a unicast to an AP never heard from is dropped, broadcast pulls go out anyway.
+- `UBNT_ROAM` is still sent on ethertype 0x890d to `01:80:c2:00:00:1c`: a 64-byte frame carrying
+  the BSSID, `wlan_id` and an AES key wrap (with `iapp_key`) of the time and the station's MAC; a
+  peer that receives it disassociates that station.
+
+Not confirmed for the ARM64 U6/U7 images, which are unreadable.
+
 ## Adopted from antoniocosta/unifi-openwrt, 2026-11-17
 
 [antoniocosta/unifi-openwrt](https://github.com/antoniocosta/unifi-openwrt) (GPL-2.0-or-later, a
@@ -2911,7 +2989,7 @@ through the real UI with the resulting wire payload captured or the effect verif
 | 23 | Minimum RSSI | `system_cfg` `stamgr.<n>.*`; outbound `min_rssi`/`min_rssi_enabled` | ✅ Wire format and field names confirmed; conversion is the fixed `raw - 95` (corrected 2026-09-06 — the live-noise-floor version was wrong on every radio but one). Enforcement (`kick_station`) is unit-tested only — no real radios here. **Since 2026-10-18 it is the firmware's two halves** (upstream's reading of 4.0.15, see [Adopted from upstream, 2026-10-18](#adopted-from-upstream-jonasevcikopenuf-2026-10-18)): hostapd refuses probes and authentication at threshold + 3 dB, and the kick comes only after 30 s below on the driver's averaged signal (`minrssi.lua`), so a weak client no longer loops kick → rejoin. Not yet on AP1/AP2 |
 | 24 | Security tab WPA2/WPA3 protocol options | **None** | ℹ️ Not capability-driven from anything openUF sends. No security-capability field exists in the payload; `ucihelper`'s `SECURITY_MAP` (`wpa2`→`psk2`, `wpa3`→`sae`, `wpa2/wpa3`→`sae-mixed`, `wpa-enterprise`→`wpa2+ccmp`) is a one-way map of a choice the controller has already made. The dropdown's options come from the controller's own internal per-model database, keyed on the reported `model`/`platform`. Not fixable here. |
 | 25 | Band Steering / BSS Transition / DTIM | `wireless.<n>.no2ghz_oui` / `aaa.<n>.bss_transition` / `wireless.<n>.dtim_period` | ✅ All three confirmed live by individual before/after `system_cfg` diffs. The off switch was inert until 2026-09-28 (`band_steering_threshold` is not usteer's switch; `band_steering_interval` is -- upstream's evidence, in the running daemon). |
-| 26 | Show AP Name in Beacon | `wifi_caps2` bit `0x40` → `wireless.<n>.advertise_ap_name` | ⚠️ Wire protocol and capability gating confirmed live, both directions. **The OpenWrt side does not work and is not implemented.** openUF writes `wps_device_name` + `ap_setup_locked` (both valid wifi-iface options — present in the schema and in `/usr/share/ucode/wifi/`), but OpenWrt emits the WPS/WSC block that carries `device_name` only under `if (config.wps_possible && length(config.config_methods))` (`ap.uc:227`), and `config_methods` is populated solely from `wps_pushbutton`/`wps_label`. openUF sets neither, so WPS never activates and no WSC Device Name IE reaches a beacon. Upstream verified 2026-09-10 on an Archer C5 (ath79) and an AX3000T (filogic), both 25.12.5, same gate on both; no live BSS conf carries any WPS key. Turning WPS on to broadcast a name trades a real security surface for a cosmetic feature — deliberately not done. |
+| 26 | Show AP Name in Beacon | `wifi_caps2` bit `0x40` → `wireless.<n>.advertise_ap_name` | ⚠️ Wire protocol and capability gating confirmed live, both directions. **Implemented 2026-12-22** from upstream `8769162`: the name goes out in the firmware's own vendor element (`dd <n+4> 00 15 6d 01 <name>`, read from U6-LR 6.7.54) through `vendor_elements`. Unit-tested; not yet seen on air. The WPS device-name approach it replaces never reached a beacon (OpenWrt emits the WSC block only with WPS itself on, `ap.uc:227`) |
 | 27 | SAE Anti-clogging / Sync Time | `aaa.<n>.sae.anti_clogging` / `.sae.sync` | ❌ **Not applicable on OpenWrt.** Key names, integer shape and `isWpa3()` gating are confirmed via an unambiguous decompiled method body, and the emitting (true WPA3) case could not be live-diffed — forcing pure WPA3 tripped the [config-sync issue](#config-sync-can-get-stuck-after-informs-stabilise). It does not matter: `sae_anti_clogging_threshold` and `sae_sync` are real hostapd config keys but are **not** wifi-iface UCI options. Upstream verified 2026-09-10 on an Archer C5 (ath79) and an AX3000T (filogic), both 25.12.5, against all three places an option can be declared — the wifi-iface schema, `/usr/share/ucode/wifi/` and `hostapd.sh`'s `config_add_*` lists. Neither name appears in any of them, on either board, so openUF's writes were stored in UCI and dropped in silence. Both writes removed (2026-09-13 here); the wire keys are no longer parsed either, since nothing could consume them. |
 | 28 | PMF (802.11w) / Multicast Enhancement | `aaa.<n>.pmf.status`/`.pmf.mode`; `wireless.<n>.mcast.enhance` | ✅ Confirmed live by `system_cfg` diff. PMF is what actually carries WPA2/WPA3 transition intent on this model. |
 | 29 | Channel width | `radio.<n>.ieee_mode` → `wifi-device.htmode` | ✅ Confirmed live both directions: `11nght20`↔`11nght40` follows the per-AP 2.4 GHz Channel Width control, and the pushed value reaches UCI (`radio0` `HT20`, `radio1` `HT40`). Previously parsed by nothing, so width never applied. |

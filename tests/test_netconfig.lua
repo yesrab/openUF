@@ -513,4 +513,28 @@ return {
 			end)
 		end
 	},
+	{
+		name = "netconfig: a refused `ip addr add` is a failure, and no route or DNS follows",
+		fn = function()
+			-- Reported applied whatever `ip` said, a refused address was
+			-- recorded as the device's own (upstream f6632f7). 5.1's
+			-- os.execute hands back the exit status: 2 is truthy.
+			local cmds = {}
+			local o = netconfig._exec
+			netconfig._exec = function(cmd)
+				cmds[#cmds + 1] = cmd
+				if cmd:find("ip addr add", 1, true) then return 2 end
+				return 0
+			end
+			local ok, res = pcall(netconfig.apply_static, "eth0", "192.0.2.5",
+				"255.255.255.0", "192.0.2.1", {"192.0.2.1"})
+			netconfig._exec = o
+			if not ok then error(res, 0) end
+			assert_false(res, "apply_static reports the failure")
+			for _, c in ipairs(cmds) do
+				assert_true(not c:find("ip route", 1, true) and not c:find("resolv", 1, true),
+					"nothing after the failed add: " .. c)
+			end
+		end
+	},
 }

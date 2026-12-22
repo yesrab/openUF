@@ -376,7 +376,14 @@ case "$ACTION" in
 
 		# Enable and start services
 		"$INIT_SCRIPT" enable 2>/dev/null
-		"$INIT_SCRIPT" start
+		# procd ignores a `start` whose instance has not changed, so a
+		# re-install over a running daemon left the old code in memory
+		# (upstream 59fda8b). update.sh and setup.sh restart already.
+		if "$INIT_SCRIPT" running >/dev/null 2>&1; then
+			"$INIT_SCRIPT" restart
+		else
+			"$INIT_SCRIPT" start
+		fi
 
 		# Enable lldpd
 		if [ -f /etc/init.d/lldpd ]; then

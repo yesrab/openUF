@@ -146,8 +146,9 @@ local TYPED = {
 	-- one-shot cmds, so both have to outlive a restart.
 	guest_wlans               = "table",
 	guest_authorized          = "table",
-	-- The portal's enforcement facts (guestportal.parse) while it is on;
-	-- the nft tables are rebuilt from it at startup.
+	-- The guest WLANs' rules as translated (guestportal.parse) while any
+	-- guest WLAN has them, portal on or off; the nft tables are rebuilt from
+	-- it at startup.
 	guest_portal              = "table",
 	-- mgmt_cfg selfrun_guest_mode: "pass" lets guests through while the
 	-- controller is unreachable, "off" takes the guest WLANs down.
@@ -295,8 +296,28 @@ end
 -- back on the next heartbeat as an out-of-process change, and the full reload
 -- rebuilt the firewall's nft table each time.
 M.last_written = nil
+
+-- The temp file's name carries the pid (upstream bbc59a8): inform and
+-- syswrapper both save, and with one shared name the second writer truncated
+-- the first one's half-written file and either rename could carry the other's
+-- bytes. A power cut between open and rename leaves a .tmp.<pid> orphan that
+-- nothing reuses; load never reads it.
+local pid_cache
+local function pid()
+	if not pid_cache then
+		local f = io.open("/proc/self/stat", "r")
+		local line = f and f:read("*l")
+		if f then f:close() end
+		-- No /proc off Linux (the dev box): the table address is unique
+		-- within this process, which is all a test needs.
+		pid_cache = line and line:match("^(%d+)") or tostring({}):match("(%x+)$") or "x"
+	end
+	return pid_cache
+end
+function M._tmp_path() return M._state_file .. ".tmp." .. pid() end
+
 function M.save(st)
-	local tmp = M._state_file .. ".tmp"
+	local tmp = M._tmp_path()
 	local f = io.open(tmp, "w")
 	if not f then
 		local dir = M._state_file:match("^(.*)/[^/]+$")

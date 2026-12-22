@@ -139,8 +139,9 @@ Wireless provisioning is in [wireless.md](wireless.md); VLANs and the switch in
   but udhcpc is still broadcasting its DISCOVER (AP1, 2026-10-26: udhcpc started 01:18:41,
   the lease arrived :44), so `st.ip` stayed nil and every inform carried `ip "0.0.0.0"` --
   the controller showed both APs at 0.0.0.0 until a lucky reboot. `_refresh_net_info` in
-  `_tick` asks `announce.get_ip` again before each payload (one `ip addr` per cycle, the
-  holder cached), keeps the last address on a nil read, and logs each change. The announce
+  `_tick` asks `announce.get_ip` again before each payload (memoised on the text of
+  `/proc/net/fib_trie` since 2026-12-22: an unchanged address is a file read, the `ip addr`
+  fork happens only when the table changed; the holder cached), keeps the last address on a nil read, and logs each change. The announce
   module is loaded once (`M._load_announce`, `M._announce`); tests stub `inform._announce`.
 - **Kernel state is rebuilt at startup, because the controller never re-pushes it.** After
   a reboot `cfgversion` matches and the reply is `noop` with no `system_cfg`, so anything
@@ -209,3 +210,20 @@ Wireless provisioning is in [wireless.md](wireless.md); VLANs and the switch in
   `debug_dump_file` is capped at `debug_dump_max_bytes` (4 MiB, restart with a marker line,
   never rotate). `inflate` RAISES on a truncated stream -- it used to feed zero bits and
   spin forever inside a pcall nothing could interrupt.
+- **The inform packet is checked before anything is decrypted** (upstream eee1eb4, 2026-12-22):
+  version, a payload length equal to the header's, the cipher mode in use (a CBC packet while
+  GCM is negotiated is refused, and the reverse), and a GCM payload of at least its tag. A
+  response is bounded at `inform.HTTP_MAX_RESPONSE` (1 MiB) as read and as inflated.
+- **The RADIUS DAS dispatcher lives in `_idle`** (`das.lua`, upstream 437f31f). `_idle` selects
+  on the dispatcher's sockets instead of sleeping, so a request is answered within the idle
+  wait, with no second process. `_das_sync` runs after a push and at start and follows the plan
+  `ucihelper.das_plan()` reads back from UCI (`openuf_das_dispatch`, `openuf_das_from`,
+  `openuf_das_legacy`). This tree's addition is the last one: the per-WLAN port the direct
+  shape names stays open for that shape's client, and hostapd moves `DAS_HOSTAPD_OFFSET`
+  (10000) up. Do not "simplify" it away: hostapd takes ONE DAS client, so without it a RADIUS
+  server pointed at 3800 + index goes unanswered after an update.
+- **Guest rules are replayed portal on or off** (upstream 9711ad1): `guestportal.parse` turns
+  each pushed `GUESTIN`/`GUESTOUT` rule into nft in the pushed order; an unknown shape is
+  logged and left out. `inform._guest_wlans` returns the guest ids as a second value.
+- **No inform is withheld for want of an address.** Upstream stopped informing without one
+  (d03d04a); the user kept this tree's behaviour on 2026-12-22 (last known address).

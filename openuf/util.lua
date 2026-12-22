@@ -61,6 +61,8 @@ function M.is_mac(s)
 end
 
 -- A netdev name safe to splice into a command: IFNAMSIZ allows 15 characters.
+-- No leading "-", which ip/iw/tc/hostapd_cli would read as an option, and not
+-- "." or "..", which the kernel refuses and which walk out of /sys/class/net.
 function M.valid_ifname(s)
 	-- Never a leading "-", which ip/tc/iw would read as an option, nor "." or
 	-- "..", which the kernel refuses as names (and which are paths).

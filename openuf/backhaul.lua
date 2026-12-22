@@ -125,7 +125,7 @@ end
 -- and has NO readable carrier file, and both mean "no wired uplink". Falls
 -- back to the carrier file for drivers that leave operstate at "unknown".
 local function carrier_of(ifname)
-	if type(ifname) ~= "string" or not ifname:match("^[%w%-%._]+$") then return nil end
+	if type(ifname) ~= "string" or not ifname:match("^[%w%._][%w%-%._]*$") then return nil end
 	local op = M._read_file("/sys/class/net/" .. ifname .. "/operstate")
 	op = op and op:match("%S+") or nil
 	if op == "up" then return true end
@@ -144,8 +144,11 @@ local function looks_wireless(ifname)
 		and (ifname:match("^phy%d+%-") or ifname:match("^wlan") or ifname:match("^ath")) ~= nil
 end
 
+-- util.valid_ifname's rule (no leading "-", which ip/iw would read as an
+-- option, and not "." or ".."), kept local: this module loads without util.
 local function valid_ifname(s)
-	return type(s) == "string" and #s <= 15 and s:match("^[%w%-%._]+$") ~= nil
+	return type(s) == "string" and #s <= 15 and s:match("^[%w%._][%w%-%._]*$") ~= nil
+		and s ~= "." and s ~= ".."
 end
 
 -- The LAN (management) bridge, whatever the modelmap names as lan_cpueth:
@@ -440,7 +443,7 @@ function M.uplink_report(st, cfg, ufuci, sysinfo)
 	local secs = ufuci.backhaul_uplink_sections()
 	if #secs == 0 then return nil end
 	local ifname = ufuci.ifname_for_section and ufuci.ifname_for_section(secs[1].name) or nil
-	if not ifname or not ifname:match("^[%w%-%._]+$") then return nil end
+	if not valid_ifname(ifname) then return nil end
 	local link = M._popen("iw dev " .. ifname .. " link") or ""
 	-- The station's own MAC: the wired `uplink` object the controller shows
 	-- carries the uplink interface's `mac`, and it is the only handle that ties

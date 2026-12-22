@@ -300,7 +300,7 @@ return {
 			with_tmp(function()
 				state.save({adopted = true, authkey = "aabbccddeeff00112233445566778899",
 					cfgversion = "", inform_url = "http://x/inform"})
-				assert_nil(io.open(TMP .. ".tmp", "r"), "no temp file left behind")
+				assert_nil(io.open(state._tmp_path(), "r"), "no temp file left behind")
 				local f = io.open(TMP, "r")
 				assert_not_nil(f, "state file written")
 				local raw = f:read("*a"); f:close()
@@ -430,7 +430,7 @@ return {
 				local sizes = {}
 				state._execute = function(c)
 					cmds[#cmds + 1] = c
-					local h = io.open(TMP .. ".tmp"); sizes[#sizes + 1] = h and #h:read("*a") or -1
+					local h = io.open(state._tmp_path()); sizes[#sizes + 1] = h and #h:read("*a") or -1
 					if h then h:close() end
 					return 0
 				end
@@ -441,7 +441,7 @@ return {
 				if not ok then error(err, 0) end
 				assert_eq(#cmds, 1, "one command")
 				assert_eq(sizes[1], 0, "set on the empty temp file, before the authkey is written")
-				local q = "'" .. TMP .. ".tmp'"
+				local q = "'" .. state._tmp_path() .. "'"
 				assert_eq(cmds[1], "chgrp 900 " .. q .. " && chmod 660 " .. q .. " || chmod 600 " .. q,
 					"on the temp file, and owner-only when the group is gone")
 			end)
@@ -461,7 +461,7 @@ return {
 					lines[#lines + 1] = c
 					return {read = function() return listing end, close = function() end}
 				end
-				local q = "'" .. TMP .. ".tmp'"
+				local q = "'" .. state._tmp_path() .. "'"
 				local st = {adopted = false, authkey = "aabbccddeeff00112233445566778899",
 					cfgversion = "", inform_url = "http://x/inform"}
 				local ok, err = pcall(function()
