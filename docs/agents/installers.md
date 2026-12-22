@@ -148,6 +148,40 @@ a leftover `/etc/init.d/openuf-rrb`; the veth sections an old build wrote
 `ft_iface` vanishes fails), and `inform._migrate_legacy_rrb` asks the controller for that push
 at startup. `install.sh uninstall` still removes both.
 
+## Downloads from GitHub: which host, and what a failure means
+
+- **`github.com` itself is the host OpenWrt 25.12's `uclient-fetch` often cannot reach** (a
+  connect timeout; the test VM and AP2 on 2026-11-22, the VM again on 2026-12-22, and minutes
+  later it answered). `codeload.github.com`, `api.github.com` and `raw.githubusercontent.com`
+  answer at once. So every download goes to one of those first: a tag archive from
+  `codeload.github.com/<repo>/tar.gz/refs/tags/<tag>`, a release file from the API's asset
+  address with `Accept: application/octet-stream`; the `github.com` link is the second try.
+- **Read the client's exit code before blaming TLS.** `uclient-fetch` (and wget) exit 4 for no
+  connection, 5 for a certificate that does not verify, 8 for an HTTP error. `setup.sh`'s
+  `fetch` used to print "download failed; retrying without TLS verification" after any failure,
+  which sent a user looking at certificates for what was a timeout (2026-12-22). Only exit 5 is
+  retried without validation now, announced with the device's clock; `FETCH_WHY` carries the
+  reason into the caller's message. `openuf-ota.sh` and `openuf-roaming.sh` never drop
+  validation.
+
+## Changing `openuf-roaming.sh` (`openuf roaming`, the LuCI "Install rrb-unifi" button)
+
+- It is `setup.sh`'s rrb-unifi step as a standalone script, for a device where question 7 was
+  answered no or the download failed: same pinned tag, same four gates (tree complete, plugin
+  declares api 1, sha256 of the plugin, openUF present), then the project's own
+  `rrb-unifi-setup install --yes`, `confirm`, the plugin into `/etc/openuf/plugins`, a line in
+  `plugins.enabled`, one openUF restart only when something was placed.
+- **The pin lives in three places**: `tests/fixtures/rrb-unifi/VERSION`, `setup.sh`, and
+  `RRB_TAG`/`RRB_PLUGIN_SHA256` in this script. `tools/rrb-unifi-compat.sh --bump` moves all
+  three and `tests/test_roaming.lua` fails when they differ. There is no "latest" here: the
+  button installs only what the suite ran.
+- `--start` detaches (the install reloads the network for the veth and restarts openUF) and
+  `--status` is polled, as with `openuf ota`; `--status` touches no network. The ACL has
+  `--status` under read and `--start` under write (`tests/test_acl.lua`).
+- Run for real on the test VM on 2026-12-22 (25.12.6, over an existing 1.5: fetched, verified,
+  installed, "done"). Not run on either AP, and the page's section has not been looked at in a
+  browser.
+
 ## Changing `openuf-ota.sh` (`openuf ota`, the LuCI "Check for updates" button)
 
 The updater to the latest RELEASE, for both install kinds: a package install gets the

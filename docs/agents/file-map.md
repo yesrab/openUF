@@ -83,7 +83,8 @@ openuf/
                     openuf-convert.sh (/usr/sbin/openuf-convert: setup.sh's AP
                     conversion as --check/--convert/--revert), openuf-deps.sh
                     (/usr/sbin/openuf-deps, `openuf deps`: what openUF needs
-                    installed as JSON and the basic-to-full wpad swap), openuf-ota.sh
+                    installed as JSON and the basic-to-full wpad swap), openuf-roaming.sh (`openuf roaming`: the
+                    rrb-unifi install LuCI offers after setup), openuf-ota.sh
                     (`openuf ota`: the latest GitHub release, checked and installed
                     for either install kind; the LuCI overview's Updates section)
   etc/init.d/openuf procd service: announce + inform instances; finds either prefix

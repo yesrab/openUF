@@ -1354,8 +1354,12 @@ question up front; `RRB_UNIFI_TAG=latest` installs the newest release unverified
 name), `RRB_UNIFI_DIR` an unpacked tree already on the device. Whether a newer release is still
 compatible, and moving the pin, is `tools/rrb-unifi-compat.sh` (it runs his contract tests
 against this tree and ours against his latest plugin; CI runs it weekly).
- On an existing device
-the same thing by hand:
+
+**Installing it after setup.** In LuCI, the openUF overview has a *Roaming with UniFi access
+points* section: it shows whether the translator and the plugin are in place and, when they are
+not, an **Install rrb-unifi** button that does what `setup.sh` does (the same pinned,
+checksum-verified release) and shows the installer's log. From a shell it is
+`openuf roaming --install`, and `openuf roaming --status` says what is installed. Or by hand:
 
 ```sh
 # on the AP, with internet

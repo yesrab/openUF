@@ -39,3 +39,8 @@ prefixes and `/etc/config/openuf` are in [installers.md](installers.md).
   splits them: `--check` and `--status` under read, `--start --tag *` under write
   (`tests/test_acl.lua`). `dom.content()` renders a `null` in its list as the text "null":
   build the list without it.
+- **The overview's "Roaming with UniFi access points" section** (`roamingBlock`, 2026-12-22)
+  follows the Updates section's rules: rendered once outside the polled block, `openuf roaming
+  --status` read once (it touches no network), `--start` detached and `--status` polled in a
+  modal. A device whose openuf package predates `openuf roaming` answers with nothing: the
+  section then says to update openUF and shows no button.

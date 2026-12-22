@@ -40,4 +40,18 @@ return {
 			assert_true(a.write.file["/usr/bin/openuf ota --start --tag *"] ~= nil, "write: --start --tag")
 		end
 	},
+	{
+		-- `openuf roaming` (the rrb-unifi install button): the same split.
+		name = "acl: read can see whether rrb-unifi is installed; only write can install it",
+		fn = function()
+			local a = acl()
+			if not a then return end
+			assert_true(a.read.file["/usr/bin/openuf roaming --status"] ~= nil, "read: --status")
+			for cmd in pairs(a.read.file) do
+				assert_nil(cmd:find("roaming --start", 1, true), "read must not start an install: " .. cmd)
+				assert_nil(cmd:find("roaming --install", 1, true), "nor run one: " .. cmd)
+			end
+			assert_true(a.write.file["/usr/bin/openuf roaming --start"] ~= nil, "write: --start")
+		end
+	},
 }

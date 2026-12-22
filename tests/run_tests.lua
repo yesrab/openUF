@@ -200,6 +200,7 @@ local test_files = {
 	"tests/test_probe.lua",
 	"tests/test_plugins.lua",
 	"tests/test_rrb_unifi_compat.lua",
+	"tests/test_roaming.lua",
 }
 
 for _, filepath in ipairs(test_files) do

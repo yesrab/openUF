@@ -96,26 +96,54 @@ die()  { printf "\n${C_R}error${C_0} %s\n" "$*" >&2; exit 1; }
 
 # ─── Download ───────────────────────────────────────────────────────────────
 
-# fetch <url> <dest>. Tries every client an OpenWrt image might have.
+# fetch <url> <dest> [header]. Tries every client an OpenWrt image might have.
 #
-# The retry without certificate validation is for an image built without
-# ca-bundle, which is common on space-tight builds and fails every https fetch
-# with nothing but an exit code. It is announced rather than silent, because it
-# is a real (if small) downgrade -- and the first failure may equally have been
-# DNS or a 404, which the retry will not fix either.
+# The client's own exit code says why a download failed, and the message
+# follows it. This used to announce "retrying without TLS verification" after
+# ANY failure and retry that way: on OpenWrt 25.12 uclient-fetch cannot reach
+# github.com at all (a connect timeout, 2026-11-22 and again 2026-12-22, while
+# codeload.github.com and api.github.com answer at once), so the installer
+# blamed certificates for a timeout and then waited through a second one.
+# Now only a certificate failure (uclient-fetch and wget both exit 5) is
+# retried without validation -- for an image built without ca-bundle, or a
+# clock still at the build date -- and it is announced, because it is a real
+# (if small) downgrade. FETCH_WHY holds the reason for the caller's message.
+FETCH_WHY=""
+fetch_why() {
+	case "$1" in
+		4) FETCH_WHY="no connection to ${2:-the server} (timeout or DNS)" ;;
+		5) FETCH_WHY="the certificate of ${2:-the server} could not be verified" ;;
+		8) FETCH_WHY="${2:-the server} answered with an HTTP error" ;;
+		*) FETCH_WHY="the download client exited $1" ;;
+	esac
+}
 fetch() {
-	_url=$1; _dst=$2
+	_url=$1; _dst=$2; _hdr=${3:-}
+	_host=${_url#*://}; _host=${_host%%/*}
+	FETCH_WHY="no download client (uclient-fetch, curl or wget)"
 	if command -v uclient-fetch >/dev/null 2>&1; then
-		uclient-fetch -q -O "$_dst" "$_url" 2>/dev/null && return 0
-		warn "download failed; retrying without TLS verification"
-		uclient-fetch -q --no-check-certificate -O "$_dst" "$_url" 2>/dev/null && return 0
+		uclient-fetch -q -T 20 ${_hdr:+"--header=$_hdr"} -O "$_dst" "$_url" 2>/dev/null && return 0
+		_frc=$?
+		fetch_why "$_frc" "$_host"
+		if [ "$_frc" = 5 ]; then
+			warn "$FETCH_WHY (no ca-bundle, or the clock is wrong: $(date 2>/dev/null)); retrying without TLS verification"
+			uclient-fetch -q -T 20 --no-check-certificate ${_hdr:+"--header=$_hdr"} -O "$_dst" "$_url" 2>/dev/null && return 0
+		fi
 	fi
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL -o "$_dst" "$_url" 2>/dev/null && return 0
+		curl -fsSL -m 120 ${_hdr:+-H "$_hdr"} -o "$_dst" "$_url" 2>/dev/null && return 0
 	fi
-	if command -v wget >/dev/null 2>&1; then
-		wget -q -O "$_dst" "$_url" 2>/dev/null && return 0
-		wget -q --no-check-certificate -O "$_dst" "$_url" 2>/dev/null && return 0
+	# On OpenWrt `wget` is usually uclient-fetch under another name: asking it
+	# again would only wait through the same failure.
+	if command -v wget >/dev/null 2>&1 \
+			&& [ "$(readlink -f "$(command -v wget)" 2>/dev/null)" != /bin/uclient-fetch ]; then
+		wget -q -T 20 ${_hdr:+"--header=$_hdr"} -O "$_dst" "$_url" 2>/dev/null && return 0
+		_frc=$?
+		fetch_why "$_frc" "$_host"
+		if [ "$_frc" = 5 ]; then
+			warn "$FETCH_WHY; retrying without TLS verification"
+			wget -q -T 20 --no-check-certificate ${_hdr:+"--header=$_hdr"} -O "$_dst" "$_url" 2>/dev/null && return 0
+		fi
 	fi
 	return 1
 }
@@ -1110,13 +1138,20 @@ if [ "$OPT_ROAMING" = 1 ]; then
 			[ -n "$_tag" ] || { _tag=$RRB_UNIFI_PINNED_TAG; info "could not read the latest rrb-unifi release; using the pinned $_tag"; }
 			[ "$_tag" = "$RRB_UNIFI_PINNED_TAG" ] || warn "rrb-unifi $_tag is newer than the pinned $RRB_UNIFI_PINNED_TAG this openUF was checked against; its plugin is installed unverified"
 		fi
-		_url="https://github.com/$RRB_UNIFI_REPO/archive/refs/tags/$_tag.tar.gz"
+		# codeload.github.com, where github.com's own archive link redirects
+		# to: the same bytes without the hop through the one host OpenWrt
+		# 25.12's uclient-fetch cannot reach (see fetch). The archive link is
+		# the second try, for a network where it is the other way round.
+		_url="https://codeload.github.com/$RRB_UNIFI_REPO/tar.gz/refs/tags/$_tag"
+		_url2="https://github.com/$RRB_UNIFI_REPO/archive/refs/tags/$_tag.tar.gz"
 		info "fetching rrb-unifi $_tag"
-		if fetch "$_url" "$RRB_WORK/rrb-unifi.tar.gz" && tar -xzf "$RRB_WORK/rrb-unifi.tar.gz" -C "$RRB_WORK" 2>/dev/null; then
+		if { fetch "$_url" "$RRB_WORK/rrb-unifi.tar.gz" || fetch "$_url2" "$RRB_WORK/rrb-unifi.tar.gz"; } \
+				&& tar -xzf "$RRB_WORK/rrb-unifi.tar.gz" -C "$RRB_WORK" 2>/dev/null; then
 			RRB_SRC=$(dirname "$(find "$RRB_WORK" -name rrb-unifi-setup -type f 2>/dev/null | head -1)")
 		fi
 		[ -n "$RRB_SRC" ] && [ -f "$RRB_SRC/rrb-unifi-setup" ] || {
-			warn "could not download rrb-unifi from $_url; the roaming plugin is skipped."
+			warn "could not download rrb-unifi from $_url ($FETCH_WHY); the roaming plugin is skipped."
+			warn "LuCI's openUF overview can install it later (or: openuf roaming --install)."
 			warn "Install it later by hand (USAGE.md § 6): download that archive, unpack it"
 			warn "on this device and run: sh rrb-unifi-setup install"
 			OPT_ROAMING=0; RRB_SRC=""
@@ -1424,10 +1459,24 @@ else
 		# The API serves the JSON on one line to a plain client, so it is
 		# split at the commas first (an URL carries none) -- a line-wise sed
 		# on the whole thing kept only the last file.
-		_urls=$(tr ',' '\n' < "$PKG_WORK/release.json" \
-			| sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\(http[^"]*\.'"$PKG_EXT"'\)".*/\1/p')
+		#
+		# Each file has two addresses: the download URL on github.com, and the
+		# API's own address of the same asset, which precedes it in the JSON.
+		# The API one is tried first: OpenWrt 25.12's uclient-fetch cannot
+		# reach github.com (see fetch), and on such a device every package
+		# download died here while the release list itself had loaded.
+		_urls=$(tr ',' '\n' < "$PKG_WORK/release.json" | awk -v ext="$PKG_EXT" '
+			match($0, /"url"[ \t]*:[ \t]*"https:\/\/api\.github\.com\/repos\/[A-Za-z0-9._\/-]*\/releases\/assets\/[0-9]+"/) {
+				api = substr($0, RSTART, RLENGTH); sub(/^"url"[ \t]*:[ \t]*"/, "", api); sub(/"$/, "", api)
+			}
+			match($0, /"browser_download_url"[ \t]*:[ \t]*"http[^"]*"/) {
+				dl = substr($0, RSTART, RLENGTH); sub(/^"browser_download_url"[ \t]*:[ \t]*"/, "", dl); sub(/"$/, "", dl)
+				if (dl ~ ("\\." ext "$")) print dl "|" (api == "" ? "-" : api)
+				api = ""
+			}')
 		[ -n "$_urls" ] || die "the release at $OPENUF_RELEASE_URL has no .$PKG_EXT packages attached"
-		for _u in $_urls; do
+		for _pair in $_urls; do
+			_u=${_pair%%|*}; _api=${_pair#*|}
 			_f=$(basename "$_u")
 			case "$_f" in
 				openuf[-_][0-9]*|luci-app-openuf[-_]*) ;;
@@ -1435,7 +1484,8 @@ else
 				*) continue ;;
 			esac
 			info "fetching $_f"
-			fetch "$_u" "$PKG_WORK/$_f" || die "download failed: $_u"
+			{ [ "$_api" != "-" ] && fetch "$_api" "$PKG_WORK/$_f" "Accept: application/octet-stream" && [ -s "$PKG_WORK/$_f" ]; } \
+				|| fetch "$_u" "$PKG_WORK/$_f" || die "download failed: $_u ($FETCH_WHY)"
 		done
 		SRC_PKG_DIR=$PKG_WORK
 	fi
