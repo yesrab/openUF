@@ -128,7 +128,7 @@ function M.deny_sync(blocked, bsses)
 	end
 	local names = {}
 	for _, b in ipairs(bsses or {}) do
-		if type(b) == "string" and b:match("^[%w%._%-]+$") then names[#names + 1] = b end
+		if util.valid_ifname(b) then names[#names + 1] = b end
 	end
 	if #names == 0 then return next(want) ~= nil end
 
@@ -195,7 +195,9 @@ end
 function M.deauth(mac, ifnames)
 	if not is_mac(mac) then return false end
 	for _, ifname in ipairs(ifnames or {}) do
-		M._exec("hostapd_cli -i " .. ifname .. " deauthenticate " .. mac .. " 2>/dev/null")
+		if util.valid_ifname(ifname) then
+			M._exec("hostapd_cli -i " .. ifname .. " deauthenticate " .. mac .. " 2>/dev/null")
+		end
 	end
 	return true
 end

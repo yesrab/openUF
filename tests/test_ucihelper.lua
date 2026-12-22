@@ -88,6 +88,15 @@ local function new_mock_uci()
 
 	return {mock = {cursor = function() return cursor end}, db = db, commits = commits}
 end
+-- Suppress a function's stderr and hand back its result.
+local function silently_ret(fn)
+	local real = io.stderr
+	io.stderr = {write = function() end}
+	local ok, res = pcall(fn)
+	io.stderr = real
+	if not ok then error(res, 0) end
+	return res
+end
 
 -- Fresh mock UCI + neutral injectable seams for each test.
 -- fn receives (db, cmds): db is the mock UCI backing store, cmds the list of
@@ -1908,9 +1917,28 @@ return {
 		end
 	},
 	{
-		name = "ucihelper: apply_config sets wps_device_name/ap_setup_locked when advertise_ap_name is on",
+		-- U6-LR 6.7.54 ax_wifi.ko Set_Ubnt_Advertisement_AP_Name_Proc: dd,
+		-- n+4, 00 15 6d 01, then the name; at most 124 bytes of it.
+		name = "ucihelper: ap_name_ie_hex builds the firmware's Ubiquiti AP-name element",
+		fn = function()
+			assert_eq(ucihelper.ap_name_ie_hex("Lab"), "dd0700156d014c6162", "dd 07 00:15:6d 01 'Lab'")
+			assert_eq(ucihelper.ap_name_ie_hex("AP 1"), "dd0800156d0141502031", "length is name + 4")
+			assert_eq(ucihelper.ap_name_ie_hex(""), nil, "empty name: no element")
+			assert_eq(ucihelper.ap_name_ie_hex(nil), nil, "no name: no element")
+			assert_eq(ucihelper.ap_name_ie_hex(42), nil, "not a string: no element")
+			local long = ucihelper.ap_name_ie_hex(string.rep("a", 130))
+			assert_eq(long:sub(1, 12), "dd8000156d01", "cut to 124 bytes: length byte 0x80")
+			assert_eq(#long, 2 * (2 + 128), "the whole element is 130 bytes")
+			assert_eq(long, ucihelper.ap_name_ie_hex(string.rep("a", 124)), "the first 124 bytes")
+			assert_eq(ucihelper.ap_name_ie_hex(string.rep("b", 124)):sub(1, 4), "dd80",
+				"124 bytes fit whole")
+		end
+	},
+	{
+		name = "ucihelper: apply_config beacons the AP name after the sibling IE when advertise_ap_name is on",
 		fn = function()
 			with_ucihelper(function(db)
+				local peer = "dd0d026f556f55460100005e005320"
 				local resp = {
 					radio_table = {},
 					vap_table = {
@@ -1918,45 +1946,38 @@ return {
 						 x_passphrase = "hunter22", advertise_ap_name = true},
 					},
 				}
-				ucihelper.apply_config(resp, nil, {device_name = "Living-Room-AP"})
+				ucihelper.apply_config(resp, nil, {device_name = "Hall", peer_ie = peer})
 				local s = db.wireless.openuf_radio0_corp
-				assert_eq(s.wps_device_name, "Living-Room-AP", "WPS device name from opts.device_name")
-				assert_eq(s.ap_setup_locked, "1", "PIN-based WPS enrollment locked out")
+				assert_eq(s.vendor_elements, peer .. "dd0800156d0148616c6c", "both elements, sibling first")
+				assert_eq(s.wps_device_name, nil, "no WPS device name")
+				assert_eq(s.ap_setup_locked, nil, "no WPS setup lock")
+				ucihelper.apply_config(resp, nil, {device_name = "Hall"})
+				assert_eq(db.wireless.openuf_radio0_corp.vendor_elements, "dd0800156d0148616c6c",
+					"the name alone without an identity MAC")
 			end)
 		end
 	},
 	{
-		name = "ucihelper: apply_config defaults wps_device_name to 'openUF' without opts.device_name",
+		name = "ucihelper: apply_config beacons no name without one, or with advertise_ap_name off",
 		fn = function()
 			with_ucihelper(function(db)
-				local resp = {
-					radio_table = {},
-					vap_table = {
-						{ssid = "corp", radio = "radio0", security = "wpa2",
-						 x_passphrase = "hunter22", advertise_ap_name = true},
-					},
-				}
-				ucihelper.apply_config(resp, nil)
-				local s = db.wireless.openuf_radio0_corp
-				assert_eq(s.wps_device_name, "openUF", "falls back to 'openUF'")
-			end)
-		end
-	},
-	{
-		name = "ucihelper: apply_config omits wps_device_name/ap_setup_locked when advertise_ap_name is off",
-		fn = function()
-			with_ucihelper(function(db)
-				local resp = {
-					radio_table = {},
-					vap_table = {
-						{ssid = "corp", radio = "radio0", security = "wpa2",
-						 x_passphrase = "hunter22"},
-					},
-				}
-				ucihelper.apply_config(resp, nil, {device_name = "Living-Room-AP"})
-				local s = db.wireless.openuf_radio0_corp
-				assert_eq(s.wps_device_name, nil, "no WPS device name written")
-				assert_eq(s.ap_setup_locked, nil, "no ap_setup_locked written")
+				local peer = "dd0d026f556f55460100005e005320"
+				local on = {ssid = "corp", radio = "radio0", security = "wpa2",
+					x_passphrase = "hunter22", advertise_ap_name = true}
+				local off = {ssid = "guest", radio = "radio0", security = "wpa2",
+					x_passphrase = "hunter22", advertise_ap_name = false}
+				local unset = {ssid = "iot", radio = "radio0", security = "wpa2",
+					x_passphrase = "hunter22"}
+				local resp = {radio_table = {}, vap_table = {on, off, unset}}
+				ucihelper.apply_config(resp, nil, {peer_ie = peer})
+				assert_eq(db.wireless.openuf_radio0_corp.vendor_elements, peer,
+					"no controller name: no element")
+				assert_eq(db.wireless.openuf_radio0_corp.wps_device_name, nil, "and no stand-in name")
+				ucihelper.apply_config(resp, nil, {device_name = "Hall", peer_ie = peer})
+				assert_eq(db.wireless.openuf_radio0_guest.vendor_elements, peer, "toggle off: no name")
+				assert_eq(db.wireless.openuf_radio0_iot.vendor_elements, peer, "toggle absent: no name")
+				ucihelper.apply_config(resp, nil, {})
+				assert_eq(db.wireless.openuf_radio0_corp.vendor_elements, nil, "nothing to beacon: removed")
 			end)
 		end
 	},
@@ -3033,12 +3054,13 @@ return {
 				assert_eq(cl[1], "1", "channel 1 kept")
 				assert_eq(cl[2], "6", "channel 6 kept")
 				-- A blacklist that names only channels the regdomain already
-				-- withholds narrows nothing, so it writes nothing rather than
-				-- churning the band's whole channel list into UCI every push.
+				-- withholds takes nothing away, and 2.4 GHz still picks from
+				-- 1/6/11 as the firmware's ACS does (upstream 345b25d): this
+				-- phy's 13 is left out with or without a blacklist.
 				ucihelper.rf_config("radio0", nil, "auto", nil, nil, nil, nil, nil, nil, nil,
 					{acs_blacklist = {14}})
-				assert_nil(db.wireless.radio0.channels,
-					"a blacklist this radio has nothing in common with writes no list")
+				assert_eq(table.concat(db.wireless.radio0.channels, ","), "1,6",
+					"a blacklist this radio has nothing in common with: 1/6/11 of what it has")
 				-- 5GHz, same push: acsdfs=disabled is its own hostapd flag,
 				-- not part of the candidate list.
 				ucihelper.rf_config("radio1", nil, "auto", nil, nil, nil, nil, nil, nil, nil,
@@ -3069,15 +3091,27 @@ return {
 					{acs_blacklist = {6}})
 				assert_eq(db.wireless.radio0.channels[1], "1", "narrowed")
 				-- The site clearing its blacklist is the key simply vanishing.
+				-- On 2.4 GHz that leaves the firmware's own 1/6/11 (this phy
+				-- has 1, 6 and 13), not the whole band.
 				ucihelper.rf_config("radio0", nil, "auto", nil, nil, nil, nil, nil, nil, nil, {})
-				assert_nil(db.wireless.radio0.channels, "list removed with the blacklist")
+				assert_eq(table.concat(db.wireless.radio0.channels, ","), "1,6",
+					"the blacklist gone: back to 1/6/11")
+				-- 5 GHz has no such default: the list goes with the blacklist.
+				cursor:set("wireless", "radio1", "wifi-device")
+				cursor:set("wireless", "radio1", "band", "5g")
+				ucihelper.rf_config("radio1", nil, "auto", nil, nil, nil, nil, nil, nil, nil,
+					{acs_blacklist = {36}})
+				assert_true(db.wireless.radio1.channels ~= nil, "5 GHz narrowed")
+				ucihelper.rf_config("radio1", nil, "auto", nil, nil, nil, nil, nil, nil, nil, {})
+				assert_nil(db.wireless.radio1.channels, "5 GHz: list removed with the blacklist")
 				-- The candidate list of an openUF-managed radio is openUF's:
 				-- a list set by hand on Auto is replaced like every other
 				-- radio option rf_config owns (the board-policy block always
 				-- did this), where upstream leaves an unstamped one alone.
-				cursor:set("wireless", "radio0", "channels", {"11"})
+				cursor:set("wireless", "radio0", "channels", {"13"})
 				ucihelper.rf_config("radio0", nil, "auto", nil, nil, nil, nil, nil, nil, nil, {})
-				assert_nil(db.wireless.radio0.channels, "a hand-set list on a managed radio goes")
+				assert_eq(table.concat(db.wireless.radio0.channels, ","), "1,6",
+					"a hand-set list on a managed radio is replaced")
 			end)
 		end
 	},
@@ -3099,7 +3133,7 @@ return {
 				local real, log = io.stderr, {}
 				io.stderr = {write = function(_, ...) for _, x in ipairs({...}) do log[#log + 1] = x end end}
 				ucihelper.rf_config("radio0", nil, "auto", nil, nil, nil, nil, nil, nil, policy,
-					{acs_blacklist = {1, 6}})
+					{acs_blacklist = {1, 6, 11}})
 				io.stderr = real
 				assert_eq(table.concat(db.wireless.radio0.channels, ","), "1,6", "the board's list stands")
 				assert_true(table.concat(log):find("keeping the board's list", 1, true) ~= nil, "and says so")
@@ -5692,5 +5726,292 @@ Wiphy phy2
 			end)
 			ucihelper._write_file, ucihelper._remove_file = ow, orm
 			if not ok then error(err, 0) end		end
+	},
+	{
+		-- libuci reports a failed commit as (false, msg), not a raise. Taken
+		-- as success, the reload brought the OLD wireless config back up and
+		-- inform never retried the push.
+		name = "ucihelper: apply_config raises on a failed wireless commit, before any reload",
+		fn = function()
+			with_ucihelper(function(_, cmds)
+				local c = ucihelper._uci.cursor()
+				local real_commit = c.commit
+				c.commit = function(self, config)
+					if config == "wireless" then return false, "Permission denied" end
+					return real_commit(self, config)
+				end
+				local ok, err = pcall(ucihelper.apply_config, {radio_table = {},
+					vap_table = {{ssid = "home", radio = "radio0", security = "wpa2",
+						x_passphrase = "hunter22"}}}, {net = {lan_cpueth = "eth1"}})
+				c.commit = real_commit
+				assert_false(ok, "the failed commit raises")
+				assert_contains(tostring(err), "Permission denied", "with libuci's message")
+				for _, cmd in ipairs(cmds) do
+					assert_false(cmd:find("wifi reload", 1, true) ~= nil,
+						"no reload of the unchanged config")
+				end
+			end)
+		end
+	},
+	{
+		name = "ucihelper: settled_radios lists the radios netifd finished setting up",
+		fn = function()
+			with_ucihelper(function()
+				-- The fields netifd's wireless-device.uc status() reports.
+				ucihelper._popen = function() return [[{
+					"radio1": {"up": true, "pending": false, "interfaces": []},
+					"radio0": {"up": true, "pending": false, "interfaces": []},
+					"radio2": {"up": false, "pending": false, "interfaces": []}}]] end
+				local r, p = ucihelper.settled_radios()
+				assert_eq(r, "radio0 radio1", "up radios, sorted; a down one is left out")
+				assert_eq(p, false, "nothing pending")
+				ucihelper._popen = function() return [[{
+					"radio0": {"up": true, "pending": false},
+					"radio1": {"up": false, "pending": true}}]] end
+				r, p = ucihelper.settled_radios()
+				assert_eq(r, "radio0", "a radio being set up is not settled")
+				assert_eq(p, true, "and says so")
+				ucihelper._popen = function() return "" end
+				r, p = ucihelper.settled_radios()
+				assert_eq(r, "", "no answer: nothing settled")
+				assert_eq(p, false, "and nothing known to be pending")
+			end)
+		end
+	},
+	{
+		-- netifd brings a reloaded radio up asynchronously and lists its VAPs
+		-- with no netdev until hostapd has them, so the ruleset apply_config
+		-- builds right after `wifi reload` misses them. The heartbeat adds them
+		-- once netifd says the radio is up, and stays quiet otherwise.
+		name = "ucihelper: blocker_resync adds the VAPs of a radio netifd finished after the push",
+		fn = function()
+			with_ucihelper(function()
+				local function status(r0, ifname)
+					return '{"radio0": {"up": ' .. (r0 == "up" and "true" or "false")
+						.. ', "pending": ' .. (r0 == "setup" and "true" or "false")
+						.. ', "interfaces": [{"section": "openuf_radio0_corp", '
+						.. '"config": {"ssid": "corp", "mode": "ap"}'
+						.. (ifname and (', "ifname": "' .. ifname .. '"') or "") .. '}]}}'
+				end
+				local live, calls = status("setup", nil), 0
+				ucihelper._popen = function(cmd)
+					if cmd:find("network.wireless status", 1, true) then calls = calls + 1 end
+					return live
+				end
+				-- Counted from the reload on: what apply_config read before it
+				-- is not what the rules are built from.
+				ucihelper._run_cmd = function(cmd)
+					if cmd == "wifi reload" then calls = 0 end
+					return true
+				end
+				local builds = {}
+				ucihelper._bcfilter = {reconcile = function(r) builds[#builds + 1] = r end}
+
+				ucihelper.apply_config({radio_table = {}, vap_table = {
+					{ssid = "corp", radio = "radio0", security = "wpa2",
+					 x_passphrase = "hunter22", bcfilt_enabled = true},
+				}}, nil)
+				assert_eq(#builds, 1, "built after the reload")
+				assert_eq(#builds[1], 0, "with no rule: the radio is still being set up")
+				assert_eq(calls, 1, "the netdevs and the settled radios share one netifd answer")
+				assert_eq(ucihelper._ws_pass, false, "apply_config closes the pass it opened")
+
+				local function tick()
+					ucihelper.begin_pass()
+					local r = ucihelper.blocker_resync()
+					ucihelper.end_pass()
+					return r
+				end
+				assert_eq(silently_ret(tick), false, "still pending: wait")
+				live = status("up", "phy0-ap0")
+				assert_eq(silently_ret(tick), true, "radio up: rebuild")
+				assert_eq(#builds, 2, "one more build")
+				assert_eq(builds[2][1] and builds[2][1].ifname, "phy0-ap0", "now on the VAP's netdev")
+				calls = 0
+				assert_eq(silently_ret(tick), false, "settled and unchanged: nothing to do")
+				assert_eq(calls, 1, "for one netifd answer, the one the heartbeat reads anyway")
+				assert_eq(#builds, 2, "no rebuild")
+			end)
+		end
+	},
+	{
+		-- A reload under way takes its radio's netdev names away until netifd
+		-- marks it up: a rebuild then would drop that radio's rules for the
+		-- seconds the setup takes, and build them again after.
+		name = "ucihelper: blocker_resync waits while a radio is being set up",
+		fn = function()
+			with_ucihelper(function()
+				local live = '{"radio0": {"up": true, "pending": false}, '
+					.. '"radio1": {"up": true, "pending": false}}'
+				ucihelper._popen = function() return live end
+				ucihelper.get_ifnames_for_vap = function(radio) return {radio .. "-ap"} end
+				local builds = 0
+				ucihelper._bcfilter = {reconcile = function() builds = builds + 1 end}
+				ucihelper.apply_config({radio_table = {}, vap_table = {
+					{ssid = "a", radio = "radio0", security = "wpa2",
+					 x_passphrase = "hunter22", bcfilt_enabled = true},
+					{ssid = "b", radio = "radio1", security = "wpa2",
+					 x_passphrase = "hunter22", bcfilt_enabled = true},
+				}}, nil)
+				assert_eq(ucihelper._bcfilt_radios, "radio0 radio1", "built on both")
+				live = '{"radio0": {"up": true, "pending": false}, '
+					.. '"radio1": {"up": false, "pending": true}}'
+				assert_eq(silently_ret(ucihelper.blocker_resync), false, "radio1 pending: wait")
+				assert_eq(builds, 1, "no rebuild mid-setup")
+				live = '{"radio0": {"up": true, "pending": false}, '
+					.. '"radio1": {"up": true, "pending": false}}'
+				assert_eq(silently_ret(ucihelper.blocker_resync), false,
+					"back up on the same set: nothing to do")
+			end)
+		end
+	},
+	{
+		name = "ucihelper: blocker_resync does nothing while no WLAN asks for the blocker",
+		fn = function()
+			with_ucihelper(function()
+				local calls = 0
+				ucihelper._popen = function() calls = calls + 1; return "" end
+				local builds = 0
+				ucihelper._bcfilter = {reconcile = function() builds = builds + 1 end}
+				ucihelper.get_ifnames_for_vap = function() return {} end
+				ucihelper.apply_config({radio_table = {}, vap_table = {
+					{ssid = "corp", radio = "radio0", security = "wpa2",
+					 x_passphrase = "hunter22", bcfilt_enabled = false},
+				}}, nil)
+				calls = 0
+				ucihelper._popen = function()
+					calls = calls + 1
+					return '{"radio0": {"up": true, "pending": false}}'
+				end
+				assert_eq(ucihelper.blocker_resync(), false, "nothing wanted")
+				assert_eq(calls, 0, "and netifd is not even asked")
+				assert_eq(builds, 1, "only apply_config's own build")
+			end)
+		end
+	},
+	{
+		-- At boot the daemon can start before netifd has brought wireless up:
+		-- the startup reapply finds every netdev missing, and the stamps say a
+		-- WLAN wants the blocker, so the heartbeat builds it once the radio is up.
+		name = "ucihelper: the startup reapply on unsettled wireless is completed by blocker_resync",
+		fn = function()
+			with_ucihelper(function()
+				local c = ucihelper._uci.cursor()
+				c:set("wireless", "openuf_radio0_iot", "wifi-iface")
+				c:set("wireless", "openuf_radio0_iot", "device", "radio0")
+				c:set("wireless", "openuf_radio0_iot", "ssid", "iot")
+				c:set("wireless", "openuf_radio0_iot", "openuf_mcast_suppress", "1")
+				local live = '{"radio0": {"up": false, "pending": false, "interfaces": []}}'
+				ucihelper._popen = function() return live end
+				local resolved = {}
+				ucihelper.get_ifnames_for_vap = function() return resolved end
+				local builds = {}
+				ucihelper._bcfilter = {reconcile = function(r) builds[#builds + 1] = r end}
+				assert_eq(ucihelper.reapply_runtime_rules(), 0, "nothing resolvable at boot")
+				assert_eq(silently_ret(ucihelper.blocker_resync), false, "radio still down")
+				live = '{"radio0": {"up": true, "pending": false, "interfaces": []}}'
+				resolved = {"phy0-ap0"}
+				assert_eq(silently_ret(ucihelper.blocker_resync), true, "radio up: rebuild")
+				assert_eq(builds[2][1].limit, true, "the Conservative rule is built")
+				assert_eq(silently_ret(ucihelper.blocker_resync), false, "once")
+			end)
+		end
+	},
+	{
+		name = "ucihelper: a WLAN behind the DAS dispatcher stores its clients, das_plan reads them back",
+		fn = function()
+			with_ucihelper(function(db)
+				silently(function()
+					ucihelper.apply_config({radio_table = {}, vap_table = {
+						{ssid = "corp", radio = "radio0", security = "wpa2-enterprise",
+						 wlanconf_id = "w1",
+						 radius = {
+							auth = {{ip = "192.0.2.10", port = "1812", secret = "a"}},
+							acct = {}, nas_id = "corp-ap",
+							das = {client = "127.0.0.1", secret = "hop secret", port = "3801",
+							       dispatch = {port = "3799", from = {
+							         {cidr = "192.0.2.11/32", secret = "c"},
+							         {cidr = "198.51.100.0/24", secret = "d d"}}}}}},
+						{ssid = "open", radio = "radio0", security = "open", wlanconf_id = "w2",
+						 mac_auth = true,
+						 radius = {
+							auth = {{ip = "192.0.2.10", port = "1812", secret = "a"}},
+							acct = {},
+							das = {client = "127.0.0.1", secret = "h2", port = "3802",
+							       dispatch = {port = "3799", from = {}}}}},
+						{ssid = "direct", radio = "radio0", security = "wpa2-enterprise",
+						 wlanconf_id = "w3",
+						 radius = {
+							auth = {{ip = "192.0.2.10", port = "1812", secret = "a"}},
+							acct = {},
+							das = {client = "192.0.2.11", secret = "b", port = "3803"}}},
+					}}, nil)
+				end)
+				local s = db.wireless.openuf_radio0_corp
+				assert_eq(s.radius_das_client, "127.0.0.1 hop secret", "hostapd hears the dispatcher")
+				assert_eq(s.openuf_das_dispatch, "3799", "the dispatcher's port")
+				assert_eq(s.openuf_das_from[2], "198.51.100.0/24 d d", "its clients")
+				assert_nil(db.wireless.openuf_radio0_direct.openuf_das_dispatch, "none for a direct one")
+				local port, plan = ucihelper.das_plan()
+				assert_eq(port, 3799, "port")
+				assert_eq(#plan, 2, "the two WLANs behind it, not the direct one")
+				local by = {}
+				for _, e in ipairs(plan) do by[e.ssid] = e end
+				assert_eq(by.corp.port, 3801, "hostapd's port")
+				assert_eq(by.corp.secret, "hop secret", "hostapd's secret")
+				assert_eq(by.corp.nas_id, "corp-ap", "the pushed NAS-Identifier")
+				assert_eq(by.corp.device, "radio0", "where its BSSID is looked up")
+				assert_eq(#by.corp.from, 2, "both clients")
+				assert_nil(by.open.nas_id, "none pushed: the BSSID")
+				assert_eq(#by.open.from, 0, "no clients")
+			end)
+			with_ucihelper(function()
+				assert_nil(ucihelper.das_plan(), "no WLAN, no port")
+			end)
+		end
+	},
+	{
+		-- U7LR 6.8.2 ubntbox 0x462968: 2.4 GHz ACS considers 1, 6 and 11 only
+		-- (driver acs_2g_allch 0) unless the blacklist names all three; the
+		-- blacklist comes off whichever set that leaves.
+		name = "ucihelper: 2.4 GHz auto-channel picks from 1/6/11 unless all three are blacklisted",
+		fn = function()
+			with_ucihelper(function(db)
+				ucihelper._popen = function() return ARCHER_C5_IW_PHY .. [[
+Wiphy phy2
+	Band 1:
+		Capabilities: 0x11ef
+			HT20/HT40
+		Frequencies:
+			* 2417.0 MHz [2] (20.0 dBm)
+			* 2462.0 MHz [11] (20.0 dBm)
+]]
+				end
+				seed_radios({"radio0"})
+				local cursor = ucihelper._uci.cursor()
+				cursor:set("wireless", "radio0", "band", "2g")
+				local function run(chan, blk)
+					-- This tree: the blacklist rides rf_config's opts table and
+					-- the candidate list is UCI `channels`, with no stamp.
+					ucihelper.rf_config("radio0", nil, chan, nil, nil, nil, nil, nil,
+						nil, nil, {acs_blacklist = blk})
+					local cl = db.wireless.radio0.channels
+					return cl and table.concat(cl, ",") or "-"
+				end
+				-- Legal here: 1, 2, 6, 11, 13.
+				assert_eq(run("auto", nil), "1,6,11", "no blacklist: 1/6/11")
+				assert_eq(run("auto", {14}), "1,6,11", "a blacklist without 1/6/11 keeps all three")
+				assert_eq(run("auto", {6}), "1,11", "a blacklisted 6 comes off")
+				assert_eq(run("auto", {1, 11}), "6", "only 6 left")
+				assert_eq(run("auto", {1, 6}), "11", "two of the three do not open the band")
+				assert_eq(run("auto", {1, 6, 11}), "2,13",
+					"all three blacklisted: the whole band minus the blacklist")
+				assert_eq(run("auto", {1, 6, 11, 2}), "13", "still minus the blacklist")
+				-- A pinned channel runs no ACS: no candidate list, nothing in
+				-- hostapd's config to restart the radio over.
+				assert_eq(run(11, nil), "-", "fixed channel: no candidate list")
+				assert_eq(run("auto", nil), "1,6,11", "back on Auto: 1/6/11 again")
+			end)
+		end
 	},
 }

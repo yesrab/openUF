@@ -320,6 +320,10 @@ install() {   # install <only-wpad 0|1> <library or empty> <theme 0|1>
 		# The package scripts stop the old daemon and start the new one, but
 		# netifd configured the radios against the old one, and a plain
 		# `wifi reload` sees no changed configuration and does nothing.
+		# `enable` first: upstream saw a build swap leave the wpad init script
+		# disabled, so hostapd stayed down at the next boot (59fda8b). It is
+		# idempotent where the swap left it enabled.
+		[ -x /etc/init.d/wpad ] && /etc/init.d/wpad enable >/dev/null 2>&1
 		[ -x /etc/init.d/wpad ] && /etc/init.d/wpad restart >/dev/null 2>&1
 		if wifi up >/dev/null 2>&1; then say "  radios brought up on the new build"; fi
 	fi

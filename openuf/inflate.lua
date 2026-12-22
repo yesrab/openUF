@@ -145,8 +145,11 @@ end
 
 -- Largest output inflated, in bytes. A config push is tens of KB; DEFLATE
 -- expands up to ~1000x, so a few KB from a hostile or broken peer could
--- otherwise take every byte of an AP's RAM.
-M.MAX_OUTPUT = 8 * 1024 * 1024
+-- otherwise take every byte of an AP's RAM. 1 MiB since 2026-12-22 (upstream
+-- b895c87; 8 MiB before): this inflater keeps a table slot per output byte,
+-- and upstream measured 68 MB of Lua heap for 4 MiB of output on a 32-bit AP,
+-- so the old bound was more than a small board has.
+M.MAX_OUTPUT = 1024 * 1024
 
 local function too_big()
 	error(("inflate: output over %d bytes -- refused"):format(M.MAX_OUTPUT))

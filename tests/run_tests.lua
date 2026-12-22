@@ -171,6 +171,7 @@ local test_files = {
 	"tests/test_satisfaction.lua",
 	"tests/test_minrssi.lua",
 	"tests/test_stun.lua",
+	"tests/test_das.lua",
 	"tests/test_loadbalance.lua",
 	"tests/test_wlansched.lua",
 	"tests/test_rrbguard.lua",
@@ -199,6 +200,7 @@ local test_files = {
 	"tests/test_probe.lua",
 	"tests/test_plugins.lua",
 	"tests/test_rrb_unifi_compat.lua",
+	"tests/test_roaming.lua",
 }
 
 for _, filepath in ipairs(test_files) do

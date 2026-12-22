@@ -135,3 +135,20 @@ WLAN or a radio (`usteer`, `roamassist`, `shaper`, `minrssi`, `loadbalance`, `wl
   option taken away removes only a stamped value, and `forget` does the same. They are config
   options and not modelmap radio policy on purpose: `dev.conf.radio` comes from UCI only for a
   `custom` map, and both production APs run a preset. Nothing here has been measured on mt76.
+- **A plain open WLAN with `wpa3.support=true` and `wpa3.transition=false` is OWE-only**
+  (upstream e9f9bce, 2026-12-22), and **only where hostapd has OWE**: with
+  `sysinfo.owe_supported() == false` it stays the open network it was before, logged. That gate
+  is this tree's, for devices on `wpad-basic-*` whose open WLANs would otherwise vanish on an
+  update. A WEP WLAN is skipped, never opened.
+- **The AP name in the beacon is a vendor element, not WPS** (upstream 8769162):
+  `ucihelper.ap_name_ie_hex` builds `dd <n+4> 00 15 6d 01 <name>` and `apply_config` appends it
+  to whatever else is in `vendor_elements`, only for a VAP with the toggle on.
+  `inform._clean_host_name` is the firmware's `sanitize_cfg`.
+- **2.4 GHz on Auto gets `channels` = 1/6/11 minus the blacklist**, also with no blacklist
+  (upstream 345b25d), and the whole band minus the blacklist only when all three are blocked.
+  The board's `policy.channels` still wins. 5 GHz gets a list only from a blacklist.
+- **`apply_config` raises on a failed `uci commit`** and `inform._provision_wifi` retries once
+  as a full provision (upstream 29b15d5). After a radio reload the client blocker is rebuilt
+  once netifd reports the radios up (`blocker_resync`, f99cd1e).
+- **`lock2ap` MAC entries deny under any policy** (upstream 256b760): added to a deny list,
+  removed from an allow list.

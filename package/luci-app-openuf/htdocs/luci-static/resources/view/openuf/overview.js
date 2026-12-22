@@ -299,6 +299,121 @@ function otaButton(info) {
 	} }, label);
 }
 
+// Fast roaming with genuine UniFi access points: d-malinowski's rrb-unifi,
+// which setup.sh offers (question 7). For a device where that was answered
+// no, or where the download failed, `openuf roaming` (hook/openuf-roaming.sh)
+// installs the same pinned, checksum-verified release: `--status` reads what
+// is on the device (no network), `--start` runs the install detached -- it
+// reloads the network for a veth pair and restarts openUF -- and `--status`
+// is polled until it has finished. Rendered once, like the Updates section.
+function roamingCall(args) {
+	return fs.exec_direct('/usr/bin/openuf', [ 'roaming' ].concat(args), 'json', false, true);
+}
+
+function roamingProgress() {
+	const title = _('Installing rrb-unifi');
+	const note = E('p', { 'class': 'spinning' }, _('Starting.'));
+	const log = E('pre', {}, '');
+	const close = E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': function() { window.location.reload(); } }, _('Close')));
+	ui.showModal(title, [ note, log ]);
+	let misses = 0, polls = 0;
+	const tick = function() {
+		return roamingCall([ '--status' ]).then(function(st) {
+			misses = 0;
+			st = st || {};
+			log.textContent = st.log || '';
+			if (st.state == 'done' || st.state == 'failed') {
+				const parts = [ E('p', {}, E('span', { 'class': 'label ' + (st.state == 'done' ? 'success' : 'danger') },
+					st.state == 'done' ? _('installed') : _('not installed'))) ];
+				if (st.message)
+					parts.push(E('p', {}, st.message));
+				parts.push(log, close);
+				ui.showModal(title, parts);
+				return;
+			}
+			// The install takes about a minute; one that reports no end
+			// after ten is not left spinning without a way out.
+			if (++polls > 200) {
+				ui.showModal(title, [ E('p', {}, _('The install has not reported an end. Reload the page; the log below says how far it got.')), log, close ]);
+				return;
+			}
+			note.textContent = st.message || _('Working.');
+			window.setTimeout(tick, 3000);
+		}).catch(function() {
+			// The network reload for the veth pair can drop a few polls.
+			if (++misses > 40) {
+				ui.showModal(title, [ E('p', {}, _('The page lost contact with the device. The install may still have finished: reload the page.')), log, close ]);
+				return;
+			}
+			note.textContent = _('Waiting for the device to answer.');
+			window.setTimeout(tick, 3000);
+		});
+	};
+	window.setTimeout(tick, 1500);
+}
+
+function roamingButton(st) {
+	const label = st.translator || st.plugin ? _('Finish installing rrb-unifi') : _('Install rrb-unifi');
+	return E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': function() {
+		ui.showModal(label, [
+			E('p', {}, _('rrb-unifi %s by d-malinowski (GPL-3.0-or-later) is downloaded from GitHub and its openUF plugin checked against the checksum this openUF version was tested with. Its own installer then adds two packages (ucode-mod-socket, kmod-veth), a small translator service and a veth pair.').format(st.pinned || '')),
+			E('p', {}, _('The network is reloaded once and openUF is restarted: expect a pause of a few seconds. WLANs with Fast Roaming on then roam to and from genuine UniFi access points after the controller\'s next push. To remove it later, run rrb-unifi-setup uninstall on the device. The device needs internet access for this.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
+				E('button', { 'class': 'btn cbi-button-positive', 'click': ui.createHandlerFn(this, function() {
+					return roamingCall([ '--start' ]).then(function(r) {
+						if (!r || !r.started) {
+							ui.hideModal();
+							ui.addNotification(null, E('p', _('%s failed: %s').format(label, (r && r.error) || _('the install did not start'))), 'danger');
+							return;
+						}
+						roamingProgress();
+					}).catch(function(e) {
+						ui.hideModal();
+						ui.addNotification(null, E('p', _('%s failed: %s').format(label, e.message || e)), 'danger');
+					});
+				}) }, _('Go ahead'))
+			])
+		]);
+	} }, label);
+}
+
+function roamingBlock() {
+	const out = E('div', {}, E('em', { 'class': 'spinning' }, _('looking')));
+	const yes = function(text) { return E('span', { 'class': 'label success' }, text); };
+	const no = function(text) { return E('span', { 'class': 'label' }, text); };
+	roamingCall([ '--status' ]).then(function(st) {
+		if (!st || typeof st != 'object') {
+			// An openuf package older than this page: no `openuf roaming`.
+			dom.content(out, E('p', {}, _('This openUF version cannot install rrb-unifi from here. Update openUF first, or see the rrb-unifi project page.')));
+			return;
+		}
+		if (st.state == 'running') {
+			dom.content(out, E('p', { 'class': 'spinning' }, _('An install is running.')));
+			roamingProgress();
+			return;
+		}
+		const rows = [
+			[ _('Translator and service'), st.translator
+				? yes(st.version ? _('installed, version %s').format(st.version) : _('installed'))
+				: no(_('not installed')) ],
+			[ _('openUF plugin'), (st.plugin && st.enabled) ? yes(_('in place and enabled'))
+				: no(st.plugin ? _('in place, not enabled') : _('not installed')) ]
+		];
+		if (st.translator)
+			rows.push([ _('Service'), st.service_running ? yes(_('running')) : no(_('not running')) ]);
+		const parts = [ table(rows) ];
+		if (st.state == 'failed' && st.message)
+			parts.push(E('p', {}, _('The last install did not finish: %s').format(st.message)));
+		if (!st.installed)
+			parts.push(E('div', {}, roamingButton(st)));
+		dom.content(out, parts);
+	}).catch(function() {
+		dom.content(out, E('p', {}, _('This openUF version cannot install rrb-unifi from here. Update openUF first, or see the rrb-unifi project page.')));
+	});
+	return out;
+}
+
 function updateBlock(s) {
 	const installed = s.version ? '%s (%s)'.format(s.version, s.build || '') : (s.build || _('unknown'));
 	const out = E('div', {});
@@ -509,6 +624,11 @@ return view.extend({
 			// Not polled: its answer comes from the button, never from a timer.
 			section(_('Updates'), updateBlock(status),
 				_('The latest openUF release on GitHub. Nothing is looked up until you ask.')),
+			// Not polled: it holds an install button; its answer is read
+			// once from the device (no network) and changes only through
+			// that button.
+			section(_('Roaming with UniFi access points'), roamingBlock(),
+				_('802.11r Fast Roaming between this device and genuine UniFi access points needs a translator, rrb-unifi by d-malinowski. The setup script offers it; it can also be installed here.')),
 			// Polled on its own so it can sit below the unpolled sections.
 			E('div', { 'id': 'openuf-ledger' }, ledgerBlock(status)),
 			actions(status)

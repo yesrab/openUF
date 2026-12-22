@@ -377,6 +377,90 @@ return {
 		end
 	},
 	{
+		name = "inform packet: parse refuses another version and a payload of the wrong size",
+		fn = function()
+			-- The firmware's data_decrypt checks (U7LR 6.8.2): the version,
+			-- and a payload exactly as long as the header says. A longer body
+			-- used to be cut to the header's length and taken.
+			local st = sample_state()
+			local pkt = inform.build_packet('{"_type":"noop"}', st)
+			assert_eq(inform.parse_packet(pkt, st), '{"_type":"noop"}', "the packet as built parses")
+			local v2 = pkt:sub(1, 4) .. string.char(0, 0, 0, 2) .. pkt:sub(9)
+			local ok, err = pcall(inform.parse_packet, v2, st)
+			assert_false(ok, "version 2 raises")
+			assert_true(tostring(err):find("version 2", 1, true) ~= nil, "and says why: " .. tostring(err))
+			ok, err = pcall(inform.parse_packet, pkt .. "x", st)
+			assert_false(ok, "one byte past the header's length raises")
+			assert_true(tostring(err):find("the header says", 1, true) ~= nil, "and says why: " .. tostring(err))
+			ok = pcall(inform.parse_packet, pkt:sub(1, -2), st)
+			assert_false(ok, "one byte short raises")
+		end
+	},
+	{
+		name = "inform packet: the answer must come in the mode the inform went out in",
+		fn = function()
+			-- A stand-in GCM backend (the dev box and CI have none): the tag is
+			-- 16 bytes of "T", the ciphertext the plaintext.
+			local real = inform._crypto
+			local fake = setmetatable({
+				gcm_available = function() return true end,
+				aes_gcm_encrypt = function(_, _, pt) return pt, string.rep("T", 16) end,
+				aes_gcm_decrypt = function(_, _, ct, tag)
+					assert(tag == string.rep("T", 16), "bad tag")
+					return ct
+				end,
+			}, {__index = real})
+			inform._crypto = fake
+			local ok, err = pcall(function()
+				local json = '{"_type":"noop"}'
+				local gst = sample_state({use_gcm = true})
+				local cst = sample_state({use_gcm = false})
+				local gpkt = inform.build_packet(json, gst)
+				local cpkt = inform.build_packet(json, cst)
+				assert_eq(inform.parse_packet(gpkt, gst), json, "GCM answer to a GCM inform")
+				assert_eq(inform.parse_packet(cpkt, cst), json, "CBC answer to a CBC inform")
+				local ok1, e1 = pcall(inform.parse_packet, cpkt, gst)
+				assert_false(ok1, "a CBC answer while GCM is on is refused")
+				assert_true(tostring(e1):find("CBC response to a GCM inform", 1, true) ~= nil, tostring(e1))
+				local ok2, e2 = pcall(inform.parse_packet, gpkt, cst)
+				assert_false(ok2, "a GCM answer while GCM is off is refused")
+				assert_true(tostring(e2):find("GCM response to a CBC inform", 1, true) ~= nil, tostring(e2))
+				-- use_aes_gcm on but no backend: the inform went out CBC, so
+				-- CBC is the right answer.
+				fake.gcm_available = function() return false end
+				assert_eq(inform.parse_packet(cpkt, gst), json, "no backend: CBC both ways")
+				fake.gcm_available = function() return true end
+				-- A GCM payload shorter than its tag.
+				local short = gpkt:sub(1, 36) .. string.char(0, 0, 0, 15) .. gpkt:sub(41, 55)
+				local ok3, e3 = pcall(inform.parse_packet, short, gst)
+				assert_false(ok3, "a GCM payload under 16 bytes raises")
+				assert_true(tostring(e3):find("no room for its tag", 1, true) ~= nil, tostring(e3))
+			end)
+			inform._crypto = real
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		name = "inform packet: a name that is not a netdev name, or not a MAC, never reaches a shell",
+		fn = function()
+			local orig_popen = io.popen
+			local ran = {}
+			io.popen = function(cmd) ran[#ran + 1] = cmd; return nil end
+			local ok, err = pcall(function()
+				local ufuci = {_popen = function(cmd) ran[#ran + 1] = cmd; return "" end}
+				assert_false(inform._station_on("wlan0;reboot", "00:00:5e:00:53:01"), "station: bad ifname")
+				assert_false(inform._station_on("wlan0", "00:00:5e:00:53:01 x"), "station: bad mac")
+				assert_false(inform._force_scan(ufuci, "-h", "test"), "scan: option-like ifname")
+				local r, why = inform._dfs_reset_radio({channel = "100"}, "x`id`")
+				assert_nil(r, "dfs-reset: bad ifname")
+				assert_eq(why, "not an interface name", "and says why")
+			end)
+			io.popen = orig_popen
+			if not ok then error(err, 0) end
+			assert_eq(#ran, 0, "no command ran: " .. table.concat(ran, " | "))
+		end
+	},
+	{
 		name = "inform packet: different authkeys produce different ciphertext",
 		fn = function()
 			-- The IV must be pinned via inform's OWN crypto instance
@@ -1482,6 +1566,8 @@ return {
 				.. "aaa.1.radius.auth.2.ip=192.0.2.20\naaa.1.radius.auth.2.secret=\n"
 				.. "aaa.1.radius.auth.5.ip=192.0.2.50\naaa.1.radius.auth.5.secret=e\n"
 				.. "aaa.1.radius.auth.5.ca_cert=ca.pem\n"
+				.. "aaa.1.radius.auth.6.ip=192.0.2.60\naaa.1.radius.auth.6.secret=f\n"
+				.. "aaa.1.radius.auth.6.tls=enabled\n"
 				.. "wireless.1.ssid=corp\nwireless.1.parent=radio0\n"
 			local vap_table
 			local logged = with_stderr(function()
@@ -1495,6 +1581,8 @@ return {
 				"no secret value is ever logged")
 			local auth = vap_table[1].radius.auth
 			assert_eq(#auth, 2, "the malformed, secretless and RadSec servers are dropped")
+			assert_contains(logged, "dropping RADIUS auth server 6 -- RadSec",
+				"tls=enabled alone marks RadSec")
 			assert_eq(auth[1].ip, "192.0.2.10", "index 1 first")
 			assert_eq(auth[2].ip, "192.0.2.30", "then index 3")
 			assert_eq(auth[1].port, "1812", "an absent port defaults to 1812")
@@ -1736,11 +1824,13 @@ return {
 		end
 	},
 	{
-		name = "inform packet: Dynamic Authorization is read in the das shape only",
+		name = "inform packet: Dynamic Authorization goes direct, or through the dispatcher when on",
 		fn = function()
-			-- The controller sends CoA/Disconnect twice over: the das.* shape names
-			-- the client directly, the dad.* shape expects the AP's own daemon to
-			-- relay it from 127.0.0.1. openUF has no relay, so only das.* is read.
+			-- The controller sends CoA/Disconnect twice over: das.* names the first
+			-- accounting server as hostapd's client, dad.* (with the global
+			-- aaa.radius.dad.*) puts the AP's dispatcher in front of every one.
+			-- The firmware (U7LR 6.8.2 ubntbox) takes the second whenever both the
+			-- global and the WLAN's dad.status are on.
 			local base = "aaa.1.ssid=corp\naaa.1.wpa=2\naaa.1.wpa.key.1.mgmt=WPA-EAP\n"
 				.. "aaa.1.radius.auth.1.ip=192.0.2.10\naaa.1.radius.auth.1.secret=a\n"
 			local tail = "wireless.1.ssid=corp\nwireless.1.parent=radio0\n"
@@ -1753,15 +1843,63 @@ return {
 				assert_eq(#vt, 1, "provisioned")
 				return vt[1].radius, logged
 			end
-			local rad = r("aaa.1.radius.das.status=enabled\naaa.1.radius.das.port=3801\n"
+			local das_both = "aaa.1.radius.das.status=enabled\naaa.1.radius.das.port=3801\n"
 				.. "aaa.1.radius.das.client=192.0.2.11\naaa.1.radius.das.secret=b\n"
 				.. "aaa.1.radius.dad.status=enabled\n"
+				.. "aaa.1.radius.dad.client.2.cidr=198.51.100.0/24\n"
+				.. "aaa.1.radius.dad.client.2.secret=d d\n"
 				.. "aaa.1.radius.dad.client.1.cidr=192.0.2.11/32\n"
-				.. "aaa.1.radius.dad.client.1.secret=c\n")
+				.. "aaa.1.radius.dad.client.1.secret=c\n"
+				.. "aaa.1.radius.dad.client.3.cidr=192.0.2.0/33\n"
+				.. "aaa.1.radius.dad.client.3.secret=e\n"
+				.. "aaa.1.radius.dad.client.4.cidr=192.0.2.12\n"
+				.. "aaa.1.radius.dad.client.4.secret=f\n"
+			-- The global off (or absent): the direct shape.
+			local rad = r(das_both)
 			assert_eq(rad.das.client, "192.0.2.11", "the client the server will call from")
 			assert_eq(rad.das.secret, "b", "its shared secret")
 			assert_eq(rad.das.port, "3801", "the controller's own port (3800 + index)")
-			assert_nil(rad.dad, "the dad shape derives nothing")
+			assert_nil(rad.das.dispatch, "no dispatcher")
+			assert_nil(r("aaa.radius.dad.status=disabled\naaa.radius.dad.port=3799\n"
+				.. das_both).das.dispatch, "nor with the global off")
+			-- The global on: hostapd hears only 127.0.0.1, with the first
+			-- usable client's secret; the dispatcher gets every usable client.
+			local logged
+			rad, logged = r("aaa.radius.dad.status=enabled\naaa.radius.dad.port=3799\n" .. das_both)
+			assert_eq(rad.das.client, "127.0.0.1", "hostapd's only client is the dispatcher")
+			assert_eq(rad.das.secret, "c", "with client 1's secret, the lowest index")
+			-- This tree keeps the direct shape's port answering its one
+			-- client, so hostapd moves up and the dispatcher takes 3801 too.
+			assert_eq(rad.das.port, "13801", "hostapd moves DAS_HOSTAPD_OFFSET above its pushed port")
+			assert_eq(rad.das.dispatch.legacy.port, "3801", "the pushed port stays open")
+			assert_eq(rad.das.dispatch.legacy.ip, "192.0.2.11", "for the direct shape's client")
+			assert_eq(rad.das.dispatch.legacy.secret, "b", "with the direct shape's secret")
+			assert_eq(rad.das.dispatch.port, "3799", "the dispatcher listens on the global port")
+			local hi = r("aaa.radius.dad.status=enabled\naaa.radius.dad.port=3799\n"
+				.. (das_both:gsub("das%.port=3801", "das.port=60000")))
+			assert_eq(hi.das.port, "60000", "no room above the port: hostapd keeps it")
+			assert_nil(hi.das.dispatch.legacy, "and the direct shape is not kept")
+			local from = rad.das.dispatch.from
+			assert_eq(#from, 3, "clients 1, 2 and 4; the /33 is dropped")
+			assert_eq(from[1].cidr, "192.0.2.11/32", "in index order")
+			assert_eq(from[2].cidr, "198.51.100.0/24", "a network")
+			assert_eq(from[2].secret, "d d", "a space in a secret is kept")
+			assert_eq(from[3].cidr, "192.0.2.12/32", "a bare address is a /32")
+			assert_contains(logged, "dropping RADIUS DAS client 3", "the dropped one is named")
+			assert_true(logged:find("=e", 1, true) == nil, "not its secret")
+			assert_eq(r("aaa.radius.dad.status=enabled\n" .. das_both).das.dispatch.port, "3799",
+				"no global port: 3799")
+			-- The WLAN's own dad.status off: direct, as the firmware does.
+			rad = r("aaa.radius.dad.status=enabled\naaa.radius.dad.port=3799\n"
+				.. (das_both:gsub("aaa%.1%.radius%.dad%.status=enabled\n", "")))
+			assert_eq(rad.das.client, "192.0.2.11", "direct without the WLAN's dad.status")
+			-- No usable client: das.secret for hostapd, and nobody to dispatch for.
+			rad = r("aaa.radius.dad.status=enabled\naaa.radius.dad.port=3799\n"
+				.. "aaa.1.radius.das.status=enabled\naaa.1.radius.das.port=3801\n"
+				.. "aaa.1.radius.das.client=192.0.2.11\naaa.1.radius.das.secret=b\n"
+				.. "aaa.1.radius.dad.status=enabled\n")
+			assert_eq(rad.das.secret, "b", "das.secret without a dad client")
+			assert_eq(#rad.das.dispatch.from, 0, "and an empty client list")
 			-- RFC 5176's default, and the firmware's fallback.
 			assert_eq(r("aaa.1.radius.das.status=enabled\n"
 				.. "aaa.1.radius.das.client=192.0.2.11\n"
@@ -2452,6 +2590,51 @@ return {
 			local _, vap_table = inform._parse_wifi_system_cfg(sys_cfg)
 			assert_eq(vap_table[1].mac_filter_policy, "allow", "policy parsed")
 			assert_eq(vap_table[1].mac_filter_list[1], "02:11:22:33:44:55", "MAC collected")
+		end
+	},
+	{
+		name = "inform packet: macacl lock2ap entries are denied whatever the WLAN's policy",
+		fn = function()
+			-- "Lock to AP": the controller (10.6.106 service/al/RPnnqSiu) sends a
+			-- client locked to another AP as type=lock2ap, with policy deny when
+			-- the WLAN has no filter. The firmware keeps them on a separate deny
+			-- list (U7LR 6.8.2 addmac_lock2ap), so they are refused in allow
+			-- mode too.
+			local function run(policy, entries)
+				local lines = {
+					"aaa.1.ssid=openuf-test", "aaa.1.wpa=2",
+					"wireless.1.ssid=openuf-test", "wireless.1.parent=radio0",
+					"wireless.1.devname=ath0",
+					"macacl.status=enabled",
+					"macacl.1.devname=ath0", "macacl.1.status=enabled",
+					"macacl.1.acl.status=enabled", "macacl.1.acl.policy=" .. policy,
+				}
+				for k, en in ipairs(entries) do
+					lines[#lines + 1] = ("macacl.1.acl.%d.mac=%s"):format(k, en[1])
+					lines[#lines + 1] = ("macacl.1.acl.%d.status=enabled"):format(k)
+					lines[#lines + 1] = ("macacl.1.acl.%d.type=%s"):format(k, en[2])
+				end
+				local _, vt = inform._parse_wifi_system_cfg(table.concat(lines, "\n") .. "\n")
+				return vt[1].mac_filter_policy, table.concat(vt[1].mac_filter_list, " ")
+			end
+			local A, B, C = "00:00:5e:00:53:01", "00:00:5e:00:53:02", "00:00:5e:00:53:03"
+			-- No filter of its own: the controller's own form.
+			local p, l = run("deny", {{A, "lock2ap"}})
+			assert_eq(p, "deny", "lock-only block stays deny")
+			assert_eq(l, A, "the locked client is denied")
+			p, l = run("deny", {{B, "user"}, {A, "lock2ap"}})
+			assert_eq(l, A .. " " .. B, "deny list = user + locked")
+			-- The same MAC as user and lock2ap appears once.
+			_, l = run("deny", {{A, "user"}, {A:upper(), "lock2ap"}})
+			assert_eq(l, A, "no duplicate across types or case")
+			-- Allow: a locked MAC leaves the accept list, a lock2ap entry never
+			-- joins it.
+			p, l = run("allow", {{A, "user"}, {B, "user"}, {B:upper(), "lock2ap"}, {C, "lock2ap"}})
+			assert_eq(p, "allow", "policy kept")
+			assert_eq(l, A, "allow list = user minus locked, never plus")
+			-- An unknown type counts as user, as before.
+			_, l = run("allow", {{A, "other"}})
+			assert_eq(l, A, "unknown type is a user entry")
 		end
 	},
 	{
@@ -3682,6 +3865,63 @@ return {
 		end
 	},
 	{
+		name = "inform packet: a WLAN with no akm is OWE, WEP (skipped) or open, in the firmware's order",
+		fn = function()
+			local logged = {}
+			local function parse(extra)
+				local sys_cfg = "aaa.1.ssid=s\n" .. extra
+					.. "wireless.1.ssid=s\nwireless.1.parent=radio0\n"
+				local real = io.stderr
+				io.stderr = {write = function(_, m) logged[#logged + 1] = m end}
+				local _, vt = inform._parse_wifi_system_cfg(sys_cfg)
+				io.stderr = real
+				return vt
+			end
+			local on, off = "aaa.1.wpa3.support=enabled\n", "aaa.1.wpa3.transition=disabled\n"
+			-- The OWE-only reading needs a hostapd with OWE (the same probe
+			-- that claims radio_caps2 0x8). Without one the WLAN stays open,
+			-- as it was before the rule existed, and says so.
+			local o_owe = inform._sysinfo._owe_supported_cache
+			inform._sysinfo._owe_supported_cache = false
+			local ok_no, err_no = pcall(function()
+				local v0 = parse(on .. off)
+				assert_eq(#v0, 1, "no OWE in hostapd: still built")
+				assert_eq(v0[1].security, "open", "... as the open network it was")
+				assert_eq(#logged, 1, "... and logged")
+				assert_eq(#parse(on .. off .. "aaa.1.security=wep128\n"), 0,
+					"no OWE and WEP: skipped, never open")
+			end)
+			inform._sysinfo._owe_supported_cache = true
+			logged = {}
+			local ok_all, err_all = pcall(function()
+			if not ok_no then error(err_no, 0) end
+			local vt = parse(on .. off)
+			assert_eq(#vt, 1, "wpa3.support + transition off: built")
+			assert_eq(vt[1].security, "owe", "... as an OWE-only BSS")
+			assert_nil(vt[1].owe_transition, "not a transition pair")
+			assert_eq(parse(on)[1].security, "open",
+				"an absent wpa3.transition counts as on: open, as the firmware does")
+			assert_eq(parse(on .. "aaa.1.wpa3.transition=enabled\n")[1].security, "open",
+				"transition on: open")
+			assert_eq(parse(on .. off .. "aaa.1.security=wep128\n")[1].security, "owe",
+				"OWE-only is decided before WEP")
+			logged = {}
+			assert_eq(#parse("aaa.1.security=wep128\n"), 0, "WEP: skipped, never built open")
+			assert_eq(#parse("aaa.1.security=wep64\n"), 0, "wep64 too")
+			assert_eq(#logged, 2, "each WEP skip is logged")
+			assert_eq(parse("aaa.1.security=open\n")[1].security, "open", "security=open: open")
+			assert_eq(parse("aaa.1.security=bogus\n")[1].security, "open",
+				"an unknown security value stays open, as the firmware does")
+			assert_eq(parse("")[1].security, "open", "no security key at all: open")
+			local sae = parse("aaa.1.wpa=2\naaa.1.wpa.key.1.mgmt=SAE\naaa.1.security=wep128\n" .. on .. off)
+			assert_eq(#sae, 1, "a key management overrides a stray WEP value")
+			assert_eq(sae[1].security, "wpa3", "... and builds the WPA path")
+			end)
+			inform._sysinfo._owe_supported_cache = o_owe
+			if not ok_all then error(err_all, 0) end
+		end
+	},
+	{
 		name = "inform packet: _parse_wifi_system_cfg wpa=2 without any key.mgmt stays wpa2",
 		fn = function()
 			local sys_cfg = "aaa.1.ssid=openuf-test\naaa.1.wpa=2\n"
@@ -3781,6 +4021,53 @@ return {
 			assert_eq(applied_cfg, cfg, "cfg passed through unchanged")
 			assert_false(applied_opts.band_steering_active,
 				"band_steering_active false -- no vap has no2ghz_oui enabled")
+		end
+	},
+	{
+		-- syswrapper.sh apply-config (U7LR 6.8.2): a failed fast apply falls
+		-- back to ONE full provision from the stored system.cfg, and the
+		-- cfgversion -- adopted before the apply -- is never taken back.
+		-- system_cfg only arrives with a new cfgversion, so a failure dropped
+		-- without a retry kept the old WLANs until the next controller change.
+		name = "inform packet: a failed WiFi apply is retried once as a full provision, cfgversion kept",
+		fn = function()
+			local orig_usteer, orig_err = inform._usteer.set_enabled, io.stderr
+			inform._usteer.set_enabled = function() end
+			local logged = {}
+			io.stderr = {write = function(_, s) logged[#logged + 1] = s end}
+			local sys_cfg = "aaa.1.ssid=openuf-test\naaa.1.wpa=2\naaa.1.wpa.psk=TestPass123\n"
+				.. "wireless.1.ssid=openuf-test\nwireless.1.parent=radio0\n"
+			local resp = ('{"_type":"setparam","mgmt_cfg":"cfgversion=abc123\\n","system_cfg":"%s"}')
+				:format(sys_cfg:gsub("\n", "\\n"))
+			local function run(fail_times)
+				local st, calls, inputs = sample_state({cfgversion = "old"}), 0, {}
+				inform._ucihelper = {apply_config = function(r)
+					calls = calls + 1
+					inputs[calls] = r
+					if calls <= fail_times then error("uci commit wireless failed") end
+				end}
+				logged = {}
+				inform.handle_response(resp, st, {net = {lan_cpueth = "eth0"}})
+				return st, calls, inputs
+			end
+
+			local st, calls, inputs = run(1)
+			assert_eq(calls, 2, "one failure -> one full-provision retry")
+			assert_eq(inputs[2].vap_table[1].ssid, "openuf-test", "the retry applies the same push")
+			assert_eq(st.cfgversion, "abc123", "cfgversion adopted, as the firmware does")
+			assert_contains(table.concat(logged), "full provision", "the fallback is logged")
+
+			st, calls = run(5)
+			assert_eq(calls, 2, "a second failure gives up: no loop")
+			assert_eq(st.cfgversion, "abc123", "cfgversion still adopted after both fail")
+			assert_contains(table.concat(logged), "failed too", "the give-up is logged")
+
+			st, calls = run(0)
+			assert_eq(calls, 1, "a clean apply runs once")
+			assert_eq(#logged, 0, "and logs nothing")
+
+			inform._ucihelper = nil
+			inform._usteer.set_enabled, io.stderr = orig_usteer, orig_err
 		end
 	},
 	{
@@ -7204,6 +7491,105 @@ return {
 		end
 	},
 	{
+		name = "inform: _das_sync listens while a WLAN is behind the dispatcher, on its port",
+		fn = function()
+			local opened, closed = {}, 0
+			local fake = {udp = function()
+				local u = {}
+				function u:setsockname(_, port) opened[#opened + 1] = port return 1 end
+				function u:settimeout() end
+				function u:close() closed = closed + 1 end
+				return u
+			end}
+			local ru, rs, rmd5 = inform._ucihelper, inform._socket, inform._das._md5
+			local port, entries = 3799, {{nas_id = "corp", port = 3801, secret = "h",
+				from = {"192.0.2.11/32 c"}}}
+			inform._ucihelper = {das_plan = function() return port, entries end}
+			inform._socket = function() return fake end
+			inform._das._md5 = function() return string.rep("x", 16) end
+			inform._das_srv = nil
+			local ok, err = pcall(function()
+				local log = with_stderr(inform._das_sync)
+				assert_eq(table.concat(opened, ","), "3799", "listening on the pushed port")
+				assert_contains(log, "listening on UDP 3799 for 1 WLAN(s)", "said")
+				assert_eq(inform._das_plan[1].from[1].secret, "c", "the plan compiled")
+				with_stderr(inform._das_sync)
+				assert_eq(#opened, 1, "a push that changes nothing keeps the socket")
+				port = 1700
+				with_stderr(inform._das_sync)
+				assert_eq(table.concat(opened, ","), "3799,1700", "a new port, a new socket")
+				assert_eq(closed, 1, "the old one closed")
+				entries = {}
+				log = with_stderr(inform._das_sync)
+				assert_nil(inform._das_srv, "no WLAN behind it: not listening")
+				assert_contains(log, "stopped listening on UDP 1700", "said")
+				entries = {{port = 3801, secret = "h", from = {}}}
+				inform._das._md5 = function() return nil end
+				log = with_stderr(inform._das_sync)
+				assert_nil(inform._das_srv, "no MD5: not listening")
+				assert_contains(log, "no MD5", "and why")
+			end)
+			inform._ucihelper, inform._socket, inform._das._md5 = ru, rs, rmd5
+			inform._das_srv, inform._das_plan = nil, {}
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		name = "inform: _idle serves the dispatcher and wakes for its deadline",
+		fn = function()
+			local t = 0
+			local listen, fwd = {}, {}
+			local selects, steps = {}, {}
+			local sock = {
+				gettime = function() return t end,
+				select = function(r, _, timeout)
+					selects[#selects + 1] = #r .. "@" .. timeout
+					if #selects == 1 then t = t + 1 return {listen} end
+					t = t + timeout
+					return {}
+				end,
+			}
+			local rd = inform._das
+			inform._das = {
+				sockets = function(_, list)
+					list[#list + 1] = listen
+					list[#list + 1] = fwd
+					-- The forward is due at 4 s and gone once stepped past it.
+					return list, t < 4 and 4 or nil
+				end,
+				step = function(_, readable, plan, nas_of, now)
+					steps[#steps + 1] = (readable[listen] and "L" or "-") .. now
+					assert_eq(nas_of, inform._das_nas, "BSSIDs looked up by inform")
+				end,
+			}
+			inform._guest_server, inform._stun_c, inform._das_srv = nil, nil, {}
+			local ok, err = pcall(inform._idle, sock, 10)
+			inform._das, inform._das_srv = rd, nil
+			if not ok then error(err, 0) end
+			assert_eq(table.concat(selects, ","), "2@4,2@3,2@6", "woken by the 4 s deadline, not 10")
+			assert_eq(table.concat(steps, ","), "L1,-4,-10", "every wake steps the dispatcher")
+		end
+	},
+	{
+		name = "inform: _das_nas is the pushed NAS-Identifier, else the VAP's BSSID",
+		fn = function()
+			local ru, rr = inform._ucihelper, inform._read_file
+			inform._ucihelper = {get_ifname_for_vap = function(dev, ssid)
+				return dev == "radio0" and ssid == "corp" and "phy0-ap1" or nil
+			end}
+			inform._read_file = function(path)
+				return path == "/sys/class/net/phy0-ap1/address" and "00:00:5E:00:53:01\n" or nil
+			end
+			local ok, err = pcall(function()
+				assert_eq(inform._das_nas({nas_id = "x"}), "x", "pushed")
+				assert_eq(inform._das_nas({device = "radio0", ssid = "corp"}), "00005e005301", "BSSID")
+				assert_nil(inform._das_nas({device = "radio1", ssid = "corp"}), "no netdev, no name")
+			end)
+			inform._ucihelper, inform._read_file = ru, rr
+			if not ok then error(err, 0) end
+		end
+	},
+	{
 		name = "inform: connection tracking needs the controller's ask and no conf.lua veto",
 		fn = function()
 			assert_false(inform._assoc_enabled({}, {config = {}}), "not asked")
@@ -8979,76 +9365,6 @@ return {
 		end
 	},
 	{
-		name = "inform packet: a portal push enforces it; portal off tears it down",
-		fn = function()
-			local real = inform._guestportal
-			local calls = {reconcile = {}, listen = 0, closed = 0}
-			inform._guestportal = {
-				parse = real.parse, is_guest_rule = real.is_guest_rule, PORT = real.PORT,
-				garden_ips = real.garden_ips, resolve_garden = real.resolve_garden,
-				bridge_mac = function(ifname) return ifname == "phy0-ap1" and "02:00:00:00:00:aa" or nil end,
-				reconcile = function(spec, vaps, macs, selfrun)
-					calls.reconcile[#calls.reconcile + 1] = {spec = spec, vaps = vaps, macs = macs,
-						selfrun = selfrun}
-					return 1
-				end,
-				listen = function()
-					calls.listen = calls.listen + 1
-					return {close = function() calls.closed = calls.closed + 1 end}
-				end,
-			}
-			local asked_ids
-			inform._ucihelper = {wlanconf_ifnames = function(ids)
-				asked_ids = ids
-				return {{ifname = "phy0-ap1", ssid = "g"}, {ifname = "phy1-ap1", ssid = "g"}}
-			end}
-			local save = inform._state.save
-			inform._state.save = function() end
-			local function push(st, portal)
-				local sys = "aaa.1.id=w1\nwireless.1.ssid=g\nwireless.1.parent=wifi0\n"
-					.. "wireless.1.is_guest=true\nredirector.status=" .. portal .. "\n"
-					.. "redirector.url=http://192.0.2.2:8880/guest/s/default/\n"
-					.. "ebtables.7.cmd=-t nat -A PREROUTING --in-interface ath0 -j GUESTIN\n"
-				inform.handle_response(cjson.encode({_type = "setparam", system_cfg = sys}),
-					st, {net = {lan_cpueth = "eth0"}})
-			end
-			local ok, err = pcall(function()
-				local st = sample_state({guest_authorized = {["de:ad:be:ef:00:02"] = 1}})
-				push(st, "enabled")
-				assert_true(st.guest_portal and st.guest_portal.enabled, "the portal's facts kept")
-				assert_eq(st.guest_portal.unknown, nil, "the report is not persisted")
-				assert_true(type(st.guest_token) == "string" and st.guest_token:match("^%x+$") ~= nil
-					and #st.guest_token == 32, "a guest_token to report")
-				assert_true(asked_ids.w1, "the guest WLAN's netdevs were asked for")
-				local r = calls.reconcile[1]
-				assert_eq(#r.vaps, 2, "both guest netdevs")
-				assert_eq(r.vaps[1].bridge_mac, "02:00:00:00:00:aa", "with their bridge MAC")
-				assert_eq(table.concat(r.macs, ","), "de:ad:be:ef:00:02", "and the ledger")
-				assert_false(r.selfrun, "the controller is there: no selfrun")
-				inform._guest_selfrun_on = true
-				inform._guest_enforce(st)
-				inform._guest_selfrun_on = false
-				assert_true(calls.reconcile[2].selfrun, "a rebuild while in selfrun keeps guests let through")
-				table.remove(calls.reconcile, 2)
-				assert_eq(calls.listen, 1, "listening")
-				assert_eq(inform._guest_ctx.url, "http://192.0.2.2:8880/guest/s/default/", "the answer's target")
-				local token = st.guest_token
-				push(st, "enabled")
-				assert_eq(calls.listen, 1, "a second push does not listen again")
-				assert_eq(st.guest_token, token, "nor change the token")
-				push(st, "disabled")
-				assert_eq(st.guest_portal, nil, "off")
-				assert_eq(calls.reconcile[3].spec, nil, "tables torn down")
-				assert_eq(calls.closed, 1, "listener closed")
-				assert_eq(inform._guest_server, nil, "and forgotten")
-				assert_eq(inform._guest_built, nil, "nothing built")
-			end)
-			inform._guestportal, inform._ucihelper, inform._state.save = real, nil, save
-			inform._guest_server, inform._guest_built, inform._guest_ctx = nil, nil, nil
-			if not ok then error(err, 0) end
-		end
-	},
-	{
 		name = "inform packet: authorize-guest refills the nft set only while the portal is built",
 		fn = function()
 			local real = inform._guestportal
@@ -9101,13 +9417,14 @@ return {
 				garden_ips = real.garden_ips,
 				reconcile = function() built = built + 1; return 1 end,
 				listen = function() return {close = function() end} end, PORT = 1,
+				SPEC_VERSION = real.SPEC_VERSION,
 			}
 			local live = {}
 			inform._ucihelper = {wlanconf_ifnames = function() return live end}
 			local now = 1000
 			inform._time = function() return now end
 			local ok, err = pcall(function()
-				local st = sample_state({guest_portal = {enabled = true, url = "http://192.0.2.2/"},
+				local st = sample_state({guest_portal = {v = 2, enabled = true, portal = true, chains = {}, url = "http://192.0.2.2/"},
 					guest_token = "00"})
 				inform._guest_enforce(st)          -- startup: wireless not up yet
 				assert_eq(built, 1, "built once (with nothing to hook)")
@@ -9307,7 +9624,7 @@ return {
 			inform._inform_fails, inform._guest_selfrun_on, inform._guest_built = 0, false, "phy0-ap1=x"
 			local ok, err = pcall(function()
 				local ctx = {interval = 10, backoff = 10}
-				local st = {inform_url = "http://unifi:8080/inform", guest_portal = {enabled = true}}
+				local st = {inform_url = "http://unifi:8080/inform", guest_portal = {v = 2, enabled = true, portal = true, chains = {}}}
 				local function tick(up)
 					inform.http_post = up and function() return "body" end
 						or function() return nil, "connection refused" end
@@ -9351,7 +9668,17 @@ return {
 				st.guest_portal = nil
 				tick(false); tick(false); tick(false)
 				assert_eq(#calls, 2, "no portal: nothing to open")
-				st.guest_portal = {enabled = true}
+				tick(true)
+				st.guest_portal = {v = 2, enabled = true, portal = false, chains = {}}
+				tick(false); tick(false); tick(false)
+				assert_eq(#calls, 2, "guest rules without the portal: nobody waits on a login, nothing to open")
+				st.guest_selfrun = "off"
+				tick(false)
+				assert_eq(#links, 4, "nor are the guest WLANs taken down")
+				st.guest_selfrun = "pass"
+				st.guest_portal = nil
+				tick(false)
+				st.guest_portal = {v = 2, enabled = true, portal = true, chains = {}}
 				inform._guest_built = nil
 				tick(false)
 				assert_eq(#calls, 2, "no tables yet: remembered, not applied")
@@ -9391,13 +9718,14 @@ return {
 					return 1
 				end,
 				listen = function() return {close = function() end} end, PORT = 1,
+				SPEC_VERSION = real.SPEC_VERSION,
 			}
 			inform._state.save = function() saved = saved + 1 end
 			inform._ucihelper = {wlanconf_ifnames = function() return {} end}
 			local now = 1000
 			inform._time = function() return now end
 			local ok, err = pcall(function()
-				local st = sample_state({guest_token = "00", guest_portal = {enabled = true,
+				local st = sample_state({guest_token = "00", guest_portal = {v = 2, enabled = true, portal = true, chains = {},
 					url = "http://192.0.2.2/", wg_allowed = {"a.example"}, wg_restricted = {}}})
 				inform._guest_wg_next = 0
 				assert_true(inform._guest_wg_resolve(st), "first resolve: an address appeared")
@@ -9434,7 +9762,7 @@ return {
 				built = 0
 				inform._guest_wg_next = 0
 				assert_false(inform._guest_wg_resync(sample_state({guest_token = "00",
-					guest_portal = {enabled = true, url = "http://192.0.2.2/"}})),
+					guest_portal = {v = 2, enabled = true, portal = true, chains = {}, url = "http://192.0.2.2/"}})),
 					"no garden: no refresh")
 				assert_eq(built, 0, "and no rebuild")
 			end)
@@ -9506,7 +9834,7 @@ return {
 			local now = 1000
 			inform._time = function() return now end
 			local ok, err = pcall(function()
-				local st = sample_state({guest_token = "00", guest_portal = {enabled = true,
+				local st = sample_state({guest_token = "00", guest_portal = {v = 2, enabled = true, portal = true, chains = {},
 					url = "http://192.0.2.2/", wg_allowed = {"a.example", "b.example"},
 					wg_restricted = {}}})
 				inform._guest_wg_next, inform._guest_wg_sig = 0, nil
@@ -9539,7 +9867,7 @@ return {
 			inform._state.save = function() end
 			inform._inform_fails, inform._guest_selfrun_on = 0, false
 			local ok, err = pcall(function()
-				local st = {guest_portal = {enabled = true}, guest_selfrun = "off",
+				local st = {guest_portal = {v = 2, enabled = true, portal = true, chains = {}}, guest_selfrun = "off",
 					guest_vaps_down = {"phy0-ap1", "phy1-ap1"}, sched_vaps_down = {"phy1-ap1"}}
 				with_stderr(function() inform._guest_selfrun(st, true) end)
 				assert_eq(table.concat(ups, " "), "phy0-ap1", "only the one the schedule does not hold")
@@ -9569,7 +9897,7 @@ return {
 			inform._state.save = function() saves = saves + 1 end
 			inform._inform_fails, inform._guest_selfrun_on = 0, false
 			local ok, err = pcall(function()
-				local st = {guest_portal = {enabled = true}, guest_selfrun = "off",
+				local st = {guest_portal = {v = 2, enabled = true, portal = true, chains = {}}, guest_selfrun = "off",
 					guest_vaps_down = {"phy0-ap1", "phy1-ap1", "phy0-ap2", "gone0"}}
 				local log = with_stderr(function() assert_true(inform._guest_selfrun(st, true), "changed") end)
 				assert_eq(table.concat(tried, " "), "phy0-ap1 phy1-ap1", "only the ones still down")
@@ -9899,6 +10227,210 @@ return {
 				assert_eq(st.ip, "192.0.2.10", "ip")
 			end)
 			nc.snapshot, nc.apply_static = o[1], o[2]
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		name = "inform packet: a native zlib result over HTTP_MAX_RESPONSE is refused, not parsed",
+		fn = function()
+			-- A host with a Lua zlib binding decompresses natively; that output
+			-- gets the same bound as the pure-Lua inflater's, and an oversized
+			-- one raises rather than falling back to inflate the bomb again.
+			local o_zlib = package.loaded.zlib
+			local out = string.rep("x", 2000)
+			package.loaded.zlib = { decompress = function() return out end }
+			local ok, err = pcall(function()
+				local fresh = dofile("openuf/inform.lua")
+				fresh._crypto = inform._crypto
+				fresh.HTTP_MAX_RESPONSE = 1999
+				local st = sample_state()
+				local ct = crypto.aes_cbc_encrypt(st.authkey, FIXED_IV, "anything")
+				local function u32(n)
+					return string.char(math.floor(n/16777216)%256, math.floor(n/65536)%256,
+						math.floor(n/256)%256, n%256)
+				end
+				local pkt = MAGIC .. u32(1) .. "\170\187\204\221\238\255"
+					.. string.char(0, 3) .. FIXED_IV .. u32(1) .. u32(#ct) .. ct
+				local ok1, err1 = pcall(fresh.parse_packet, pkt, st)
+				fresh.HTTP_MAX_RESPONSE = 2000
+				return { ok1, err1, fresh.parse_packet(pkt, st) }
+			end)
+			package.loaded.zlib = o_zlib
+			if not ok then error(err, 0) end
+			assert_false(err[1], "one byte over the bound raises")
+			assert_true(tostring(err[2]):find("over 1999 bytes", 1, true) ~= nil, "and says why")
+			assert_eq(err[3], out, "at the bound the payload is kept")
+		end
+	},
+	{
+		name = "inform packet: a setparam inform_url that is not http(s) is refused and logged",
+		fn = function()
+			-- Taken, it would end the inform loop for good: the working URL is
+			-- gone and nothing can post to the new one.
+			local st = sample_state()
+			local orig_url = st.inform_url
+			for _, bad in ipairs({"ftp://192.0.2.4/inform", "192.0.2.4:8080/inform",
+			                      "http://", "stun://192.0.2.4:3478/"}) do
+				local out = with_stderr(function()
+					inform.handle_response('{"_type":"setparam","mgmt_cfg":"inform_url='
+						.. bad .. '\\n"}', st)
+				end)
+				assert_eq(st.inform_url, orig_url, bad .. " leaves the URL alone")
+				assert_true(out:find("is not an http(s) URL", 1, true) ~= nil, bad .. " is logged")
+			end
+			inform.handle_response('{"_type":"setparam","mgmt_cfg":"inform_url=https://192.0.2.4:8443/inform\\n"}', st)
+			assert_eq(st.inform_url, "https://192.0.2.4:8443/inform", "https is taken")
+		end
+	},
+	{
+		name = "inform packet: a revert to DHCP netconfig could not apply keeps the static record",
+		fn = function()
+			local nc = inform._netconfig
+			local o = {nc.snapshot, nc.apply_dhcp}
+			local ok, err = pcall(with_tick_env, function()
+				nc.snapshot = function() return {addrs = {}, dns = {}} end
+				-- e.g. the UCI commit failed (overlay full): UCI still says static
+				nc.apply_dhcp = function() return false end
+				inform._time = function() return 1000 end
+				inform._announce.get_mac = function() return {2, 0, 0, 0, 0, 1} end
+				local st = sample_state({ip_mode = "static", ip = "198.51.100.50",
+					static_ip = "198.51.100.50", static_netmask = "255.255.255.0",
+					static_gateway = "198.51.100.1"})
+				local out = with_stderr(function()
+					inform.handle_response('{"_type":"setparam","system_cfg":"netconf.1.ip=0.0.0.0\n'
+						.. 'dhcpc.1.status=enabled\ndhcpc.1.devname=br0\n"}',
+						st, {net = {lan_cpueth = "eth0", lan_name = "lan"}})
+				end)
+				assert_eq(st.ip_mode, "static", "ip_mode")
+				assert_eq(st.static_ip, "198.51.100.50", "static_ip")
+				assert_true(tostring(out):find("revert to DHCP not applied", 1, true) ~= nil, "logged")
+			end)
+			nc.snapshot, nc.apply_dhcp = o[1], o[2]
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		-- U6-LR 6.7.54 unifi_util_funcs.sh sanitize_cfg, run on every config
+		-- before ubntbox reads it: `echo ${HOST} | sed 's/[^a-zA-Z0-9_. -]//g'`,
+		-- blank -> UBNT.
+		name = "net push: resolv.host.1.name is cleaned as the firmware cleans it",
+		fn = function()
+			local function name(v)
+				return inform._parse_net_system_cfg("resolv.host.1.name=" .. v).device_name
+			end
+			assert_eq(name("Living Room_AP-2.1"), "Living Room_AP-2.1", "allowed characters kept")
+			assert_eq(name("Caf\195\169 #1"), "Caf 1", "anything else dropped, byte by byte")
+			assert_eq(name("  a \t  b  "), "a b", "whitespace runs collapse and the ends are trimmed")
+			assert_eq(name("a ! b"), "a  b", "collapsed before the strip, as echo runs first")
+			assert_eq(name("a\rb"), "ab", "only IFS whitespace splits; a CR is stripped")
+			assert_eq(name("!!!"), "UBNT", "nothing left: the firmware's default")
+			assert_eq(name(""), "UBNT", "present but blank: the default too")
+			assert_nil(inform._parse_net_system_cfg("wireless.1.ssid=x").device_name,
+				"absent: no name")
+		end
+	},
+	{
+		name = "inform packet: guest rules are enforced portal or not; the answer runs only with the portal",
+		fn = function()
+			local real = inform._guestportal
+			local calls = {reconcile = {}, listen = 0, closed = 0}
+			inform._guestportal = {
+				parse = real.parse, is_guest_rule = real.is_guest_rule, PORT = real.PORT,
+				SPEC_VERSION = real.SPEC_VERSION,
+				garden_ips = real.garden_ips, resolve_garden = real.resolve_garden,
+				bridge_mac = function(ifname) return ifname == "phy0-ap1" and "02:00:00:00:00:aa" or nil end,
+				reconcile = function(spec, vaps, macs, selfrun)
+					calls.reconcile[#calls.reconcile + 1] = {spec = spec, vaps = vaps, macs = macs,
+						selfrun = selfrun}
+					return 1
+				end,
+				listen = function()
+					calls.listen = calls.listen + 1
+					return {close = function() calls.closed = calls.closed + 1 end}
+				end,
+			}
+			local asked_ids
+			inform._ucihelper = {wlanconf_ifnames = function(ids)
+				asked_ids = ids
+				return {{ifname = "phy0-ap1", ssid = "g"}, {ifname = "phy1-ap1", ssid = "g"}}
+			end}
+			local save = inform._state.save
+			inform._state.save = function() end
+			-- The controller's two shapes, cut down: with the portal on GUESTIN
+			-- drops by default and REDIRECT_HTTP exists; with it off neither.
+			-- "none": no guest WLAN, so no guest rules at all.
+			local function push(st, portal)
+				local sys = "aaa.1.id=w1\nwireless.1.ssid=g\nwireless.1.parent=wifi0\n"
+					.. "wireless.1.is_guest=" .. (portal == "none" and "false" or "true") .. "\n"
+					.. "redirector.status=" .. (portal == "enabled" and "enabled" or "disabled") .. "\n"
+				if portal == "enabled" then
+					sys = sys .. "redirector.url=http://192.0.2.2:8880/guest/s/default/\n"
+						.. "ebtables.5.cmd=-t nat -N GUESTIN -P DROP\n"
+						.. "ebtables.6.cmd=-t nat -N REDIRECT_HTTP\n"
+				elseif portal == "disabled" then
+					sys = sys .. "ebtables.5.cmd=-t nat -N GUESTIN -P ACCEPT\n"
+				end
+				if portal ~= "none" then
+					sys = sys .. "ebtables.7.cmd=-t nat -A PREROUTING --in-interface ath0 -j GUESTIN\n"
+						.. "ebtables.8.cmd=-t nat -A GUESTIN -p 0x86dd -j DROP\n"
+				end
+				inform.handle_response(cjson.encode({_type = "setparam", system_cfg = sys}),
+					st, {net = {lan_cpueth = "eth0"}})
+			end
+			local ok, err = pcall(function()
+				local st = sample_state({guest_authorized = {["de:ad:be:ef:00:02"] = 1}})
+				push(st, "enabled")
+				assert_true(st.guest_portal and st.guest_portal.enabled, "the guest rules kept")
+				assert_true(st.guest_portal.portal, "with the portal on")
+				assert_eq(table.concat(st.guest_portal.wlans, ","), "w1", "and the WLANs they hold")
+				assert_eq(st.guest_portal.unknown, nil, "the report is not persisted")
+				assert_true(type(st.guest_token) == "string" and st.guest_token:match("^%x+$") ~= nil
+					and #st.guest_token == 32, "a guest_token to report")
+				assert_true(asked_ids.w1, "the guest WLAN's netdevs were asked for")
+				local r = calls.reconcile[1]
+				assert_eq(#r.vaps, 2, "both guest netdevs")
+				assert_eq(r.vaps[1].bridge_mac, "02:00:00:00:00:aa", "with their bridge MAC")
+				assert_eq(table.concat(r.macs, ","), "de:ad:be:ef:00:02", "and the ledger")
+				assert_false(r.selfrun, "the controller is there: no selfrun")
+				inform._guest_selfrun_on = true
+				inform._guest_enforce(st)
+				inform._guest_selfrun_on = false
+				assert_true(calls.reconcile[2].selfrun, "a rebuild while in selfrun keeps guests let through")
+				table.remove(calls.reconcile, 2)
+				assert_eq(calls.listen, 1, "listening")
+				assert_eq(inform._guest_ctx.url, "http://192.0.2.2:8880/guest/s/default/", "the answer's target")
+				local token = st.guest_token
+				push(st, "enabled")
+				assert_eq(calls.listen, 1, "a second push does not listen again")
+				assert_eq(st.guest_token, token, "nor change the token")
+				push(st, "disabled")
+				assert_true(st.guest_portal and st.guest_portal.enabled, "portal off: the restrictions stay")
+				assert_false(st.guest_portal.portal, "without the portal")
+				local off = calls.reconcile[3].spec
+				assert_true(off and off.enabled, "and are rebuilt")
+				assert_eq(off.chains[1].policy, "accept", "from this push's rules")
+				assert_true(asked_ids.w1, "on the guest WLAN, whose stations need no authorization now")
+				assert_eq(st.guest_wlans.w1, nil, "(st.guest_wlans is the portal's)")
+				assert_eq(calls.closed, 1, "listener closed")
+				assert_eq(inform._guest_server, nil, "and forgotten")
+				assert_eq(inform._guest_ctx, nil, "no answer to give")
+				assert_not_nil(inform._guest_built, "the rules are built")
+				push(st, "none")
+				assert_eq(st.guest_portal, nil, "no guest WLAN: nothing")
+				assert_eq(calls.reconcile[4].spec, nil, "tables torn down")
+				assert_eq(inform._guest_built, nil, "nothing built")
+				-- What an older openUF stored: the facts, no rules.
+				local old = sample_state({adopted = true, cfgversion = "a1b2",
+					guest_portal = {enabled = true, url = "http://192.0.2.2:8880/guest/s/default/"}})
+				local err = with_stderr(function()
+					assert_eq(inform._guest_enforce(old), 0, "nothing built from it")
+				end)
+				assert_eq(#calls.reconcile, 4, "and the kernel's rules left as they are")
+				assert_eq(old.cfgversion, "", "the controller asked to push again")
+				assert_true(err:find("push again", 1, true) ~= nil, "said")
+			end)
+			inform._guestportal, inform._ucihelper, inform._state.save = real, nil, save
+			inform._guest_server, inform._guest_built, inform._guest_ctx = nil, nil, nil
 			if not ok then error(err, 0) end
 		end
 	},

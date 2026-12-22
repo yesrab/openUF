@@ -18,6 +18,10 @@
 #                               update to the latest release from GitHub: what is
 #                               installed and what is published, and the update
 #                               itself (hook/openuf-ota.sh)
+#   openuf roaming --status | --install | --start
+#                               install rrb-unifi, the 802.11r translator for
+#                               genuine UniFi APs, after setup
+#                               (hook/openuf-roaming.sh)
 #
 # The set-*/reset-*/11k-scan verbs are syswrapper.sh's, the hook the
 # controller itself drives over SSH; this wrapper only saves typing its name.
@@ -76,6 +80,11 @@ case "$1" in
 		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }
 		shift
 		exec sh "$DIR/hook/openuf-ota.sh" "$@"
+		;;
+	roaming)
+		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }
+		shift
+		exec sh "$DIR/hook/openuf-roaming.sh" "$@"
 		;;
 	bootstrap-account)
 		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }

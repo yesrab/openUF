@@ -19,6 +19,17 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   `lan_cpueth` whether it names the bridge or a socket). The whole-FDB read took whichever
   learned line came first for the gateway's MAC, which on an AP with a tagged SSID can be
   the VLAN bridge's own port.
+- **A DSA VLAN bridge that holds a socket is VLAN-aware (`vlan_filtering '1'`, no
+  `bridge-vlan` sections), and its hosts get host entries on the uplink bridge** (adopted
+  from upstream 82bf451, 2026-12-22; measured there on an AX3000T, not on a board of ours).
+  With every bridge VLAN-unaware an mt7530 keeps one address table on VID 0: the device on
+  a moved socket could receive but never send unicast to the gateway (DHCP still worked, so
+  it looked alive). `dsa_apply` sets the flag while the bridge holds a socket and clears it
+  when the last one leaves or on restore; `br-lan` is never made VLAN-aware. The other
+  direction then floods, so `inform._host_fdb_want` + `switchvlan.reconcile_host_fdb` keep
+  `bridge fdb ... dev <uplink bridge> self local` entries for the VLAN side's live hosts
+  (ledger `/tmp/openuf-hostfdb`, cleared by the init script's stop and never for a MAC the uplink
+  bridge learned itself). Only recorded entries are ever deleted.
 - **DSA per-port VLAN is a bridge move, never `bridge-vlan`.** `switchvlan.dsa_apply` moves
   the socket into `br-openuf<id>`; `ucihelper.ensure_vlan_network` owns the tagged uplink
   member and never evicts anyone else; `apply_config`'s `keep_vlans` keeps a wired-only
@@ -61,3 +72,9 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   a bridge loses them. The ledger (`/var/run/openuf.mcsnoop`) lists only bridges openUF switched
   from 0, so "off" never stops snooping somebody else turned on. `multicast_querier` is written 0
   on those, as the firmware has it; a bridge that snooped already keeps its own querier.
+- **LLDP reads `lldpctl -f json0`** (upstream b0e54a5) and, at start, `lldp.ensure_interfaces`
+  points lldpd at the board's sockets and sets `cid_interface` (22f611c). Three rules of this
+  tree: no cache on the neighbour list (user's rule, 2026-10-18); a wanted list that contains a
+  bridge is not written (the DSA presets' `lan_cpueth = "br-lan"` would bind lldpd to the one
+  netdev it hears nothing on); a `cid_interface` equal to `net.lan_name` (what `setup.sh` and
+  `openuf-convert.sh` write) is left as it is.

@@ -655,7 +655,7 @@ function M.ctrl_ifaces()
 	local out = M._popen("ls " .. M.HOSTAPD_CTRL_DIR .. " 2>/dev/null") or ""
 	local list = {}
 	for name in out:gmatch("[^\n]+") do
-		if name ~= "global" and name:match("^[%w%-%._]+$") then list[#list + 1] = name end
+		if name ~= "global" and util.valid_ifname(name) then list[#list + 1] = name end
 	end
 	table.sort(list)
 	return list

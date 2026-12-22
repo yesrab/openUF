@@ -58,6 +58,18 @@ local function uci_state_file()
 	return present, path
 end
 
+-- This hook runs from wherever the controller's SSH session lands, so
+-- nothing is looked up relative to that directory: Lua's own search paths
+-- start with "./" (OpenWrt 25.12), which would let a cjson.lua or cjson.so
+-- there be loaded by state.lua's require (upstream eee1eb4).
+local function strip_cwd(path)
+	local keep = {}
+	for p in (path or ""):gmatch("[^;]+") do
+		if p:sub(1, 2) ~= "./" then keep[#keep + 1] = p end
+	end
+	return table.concat(keep, ";")
+end
+
 -- Where state.lua is looked for: this script's own tree (hook/..), then the
 -- two install prefixes (the package's /usr/lib/openuf, install.sh's
 -- /opt/openuf). Never the working directory: syswrapper runs as root from
@@ -295,6 +307,8 @@ end
 -- When executed as a script, arg[1..] are the command-line arguments.
 -- When required/dofile'd in tests, SYSWRAPPER_TEST_MODE must be set.
 if not SYSWRAPPER_TEST_MODE then
+	package.path = strip_cwd(package.path)
+	package.cpath = strip_cwd(package.cpath)
 	main(arg or {})
 end
 
@@ -316,4 +330,5 @@ return {
 	_set_state = function(s) state = s end,
 	_conf_state_file = conf_state_file,
 	_state_paths = state_paths,
+	_strip_cwd = strip_cwd,
 }

@@ -65,6 +65,15 @@ function M.netmask_to_prefix(netmask)
 	return octets == 4 and bits or 24
 end
 
+-- Whether os.execute's result means success (util.exec_ok's rule, kept local
+-- as this module loads without util): 5.1 returns the exit status, and 0 and
+-- 1 are both truthy; 5.2+ returns true or nil.
+local function exec_ok(status)
+	if status == nil or status == false then return false end
+	if type(status) == "number" then return status == 0 end
+	return true
+end
+
 -- iface goes into a command line: a netdev name only (as util.valid_ifname), else refused.
 local function valid_iface(s)
 	return type(s) == "string" and #s <= 15 and s:match("^[%w%._][%w%-%._]*$") ~= nil
@@ -133,7 +142,10 @@ local function write_opts(c, ifname, want)
 	if changed then
 		-- A failed commit (overlay full) changed nothing on disk: say so, so
 		-- the caller does not record a static address that is not there.
-		if not c:commit("network") then return false end
+		-- pcall'd: a commit that raises must cost this push its IP change,
+		-- not the rest of handle_response.
+		local ok_c, res = pcall(c.commit, c, "network")
+		if not ok_c or not res then return false end
 		M._exec(RELOAD)
 	end
 	return true
@@ -197,7 +209,12 @@ function M.apply_static(iface, ip, netmask, gateway, dns, ifname)
 	iface = M._l3dev(iface)
 	local prefix = M.netmask_to_prefix(netmask)
 	M._exec(string.format("ip addr flush dev %s 2>/dev/null", iface))
-	M._exec(string.format("ip addr add %s/%d dev %s 2>/dev/null", ip, prefix, iface))
+	-- The add's exit status is the answer: reported applied whatever `ip`
+	-- said, a refused address was recorded as the device's own.
+	if not exec_ok(M._exec(string.format("ip addr add %s/%d dev %s 2>/dev/null",
+			ip, prefix, iface))) then
+		return false
+	end
 	if gateway and gateway ~= "0.0.0.0" then
 		M._exec(string.format("ip route replace default via %s 2>/dev/null", gateway))
 	end

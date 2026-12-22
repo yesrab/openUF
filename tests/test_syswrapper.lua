@@ -334,4 +334,15 @@ return {
 			sw._set_dfs_request_file("/tmp/openuf-dfs-reset-request")
 		end
 	},
+	{
+		name = "syswrapper: state.lua comes from the hook's own tree, nothing from the working directory",
+		fn = function()
+			-- The hook runs from wherever the controller's SSH session lands;
+			-- a state.lua, cjson.lua or cjson.so there was loaded and run.
+			assert_eq(sw._state_paths()[1], "openuf/state.lua", "hook/.. of the script as the tests load it")
+			assert_eq(sw._strip_cwd("./?.lua;/usr/share/lua/?.lua;./?/init.lua;/usr/lib/lua/?.lua"),
+				"/usr/share/lua/?.lua;/usr/lib/lua/?.lua", "every ./ entry dropped, order kept")
+			assert_eq(sw._strip_cwd("./?.so;/usr/lib/lua/?.so"), "/usr/lib/lua/?.so", "cpath too")
+		end
+	},
 }

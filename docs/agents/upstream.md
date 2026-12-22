@@ -27,12 +27,15 @@ C5; this tree's lab is a JioRouter AX6000, DSA, `lan_cpueth = "br-lan"`). Upstre
 work from here (their 2026-09-25 commits were our 09-15 sysconf/l2guard/interval work,
 credited to this repo), so diff before assuming a commit is new.
 
-- **Last review point: `db5e92b` (re-checked 2026-11-13: upstream unchanged, so the next review still starts there) (upstream v0.13.0), sync 5 on 2026-11-02.** Earlier: the
-  fork point `677f732`; sync 1 (2026-09-06) to `d7d7e21`; sync 2 (2026-09-13) to `12b4db0`;
+- **Last review point: `ccb1229` (upstream v0.14.0), sync 7 on 2026-12-22.** Earlier: the
+  fork point `677f732`; sync 5 (2026-11-02) to `db5e92b` (v0.13.0), re-checked 2026-11-13
+  with nothing new (sync 6); sync 1 (2026-09-06) to `d7d7e21`; sync 2 (2026-09-13) to `12b4db0`;
   sync 3 (2026-09-28) to `08d0003` (v0.9.3); sync 4 (2026-10-18) to `2f263f3` (v0.11.0).
   The guest portal and its walled garden, left out of syncs 4 and 5, were adopted on 2026-11-17
   from upstream's head (PROTOCOL-VALIDATION.md § Adopted from upstream, 2026-11-17: the guest
-  portal). Still not adopted: their `docs/WIRE-REFERENCE.md` split (`5f521bf`; our docs keep
+  portal). Still not adopted: DNS Assistance (`3e70d51`: a private dnsmasq and a DNS rewrite at the
+  bridge; this fork emulates an access point only), "no inform without an address" (half of
+  `d03d04a`), the 60 s LLDP cache, their `docs/WIRE-REFERENCE.md` split (`5f521bf`; our docs keep
   their own shape) and the GitHub issue templates.
   Each sync is a row in REVERSE-ENGINEERING.md's session log and an "Adopted from upstream,
   <date>" section in PROTOCOL-VALIDATION.md -- update both, and move this line.
@@ -65,9 +68,14 @@ credited to this repo), so diff before assuming a commit is new.
   word-split loops (zsh does not split an unquoted variable). A compile check on AP2 is
   `lua -e 'assert(loadfile("<f>"))'` per file -- `lua -e ... <f>` runs `<f>` as a script.
 - **Fixtures** in both trees use RFC 7042 MACs (`00:00:5e:00:53:xx`) and RFC 5737 addresses
-  (`192.0.2.x`). Pre-commit scan: `git diff --cached -U0 | grep "^+" | grep -nE
-  "192\.168\.|([0-9a-f]{2}:){5}[0-9a-f]{2}"` -- `192.168.1.100` "testap" and `11:22:33`-style
-  MACs are long-standing test placeholders, not lab values.
+  (`192.0.2.x`). Pre-commit scan, listing the distinct matches to check one by one:
+  `git diff --cached -U0 | grep "^+" | grep -oiE
+  "192\.168\.|([0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(^|[^0-9a-f])[0-9a-f]{12}([^0-9a-f]|$)" | sort |
+  uniq -c` -- case-insensitive, and it catches a bare 12-digit MAC (a NAS-Identifier,
+  `$bssid`): upstream's lower-case pattern let a real upper-case BSSID into their public
+  `main` (their 15c7cbf, fixed by eccf434). Run it over the commit message too.
+  `192.168.1.100` "testap" and `11:22:33`-style MACs are long-standing test placeholders,
+  not lab values.
 - **Nothing from the lab goes into these notes or the docs**: no device passwords, no API keys,
   no controller credentials. REVERSE-ENGINEERING.md's lab table carries the addresses and
   roles; secrets are asked for each session.

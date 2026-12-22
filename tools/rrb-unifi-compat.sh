@@ -173,6 +173,13 @@ sed -i "s/^RRB_UNIFI_TAG=\${RRB_UNIFI_TAG:-$PINNED}/RRB_UNIFI_TAG=\${RRB_UNIFI_T
 	s/^RRB_UNIFI_PLUGIN_SHA256=$PINNED_SHA\$/RRB_UNIFI_PLUGIN_SHA256=$LATEST_SHA/" "$SETUP"
 grep -q "^RRB_UNIFI_PINNED_TAG=$TAG\$" "$SETUP" && grep -q "^RRB_UNIFI_PLUGIN_SHA256=$LATEST_SHA\$" "$SETUP" \
 	|| die "setup.sh was not updated (macOS sed? put gnu-sed first in PATH)"
-ok "pin moved to $TAG: tests/fixtures/rrb-unifi/, setup.sh"
+# The same pin in `openuf roaming` (LuCI's install button), which
+# tests/test_roaming.lua holds equal to the fixture's.
+ROAMING="$ROOT/openuf/hook/openuf-roaming.sh"
+sed -i "s/^RRB_TAG=$PINNED\$/RRB_TAG=$TAG/; \
+	s/^RRB_PLUGIN_SHA256=$PINNED_SHA\$/RRB_PLUGIN_SHA256=$LATEST_SHA/" "$ROAMING"
+grep -q "^RRB_TAG=$TAG\$" "$ROAMING" && grep -q "^RRB_PLUGIN_SHA256=$LATEST_SHA\$" "$ROAMING" \
+	|| die "openuf/hook/openuf-roaming.sh was not updated"
+ok "pin moved to $TAG: tests/fixtures/rrb-unifi/, setup.sh, openuf/hook/openuf-roaming.sh"
 say "left to you: the version named in USAGE.md section 6 and docs/agents/installers.md, a REVERSE-ENGINEERING.md"
 say "session-log row with what changed in the diff above, and 'lua tests/run_tests.lua' once more."

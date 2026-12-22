@@ -99,6 +99,7 @@ jobs:
           dash -n tools/deploy.sh
           bash -n openuf/hook/openuf-deps.sh && dash -n openuf/hook/openuf-deps.sh
           bash -n openuf/hook/openuf-ota.sh && dash -n openuf/hook/openuf-ota.sh
+          bash -n openuf/hook/openuf-roaming.sh && dash -n openuf/hook/openuf-roaming.sh
           bash -n openuf/hook/openuf-cli.sh && dash -n openuf/hook/openuf-cli.sh
           bash -n openuf/hook/openuf-rrb.sh && dash -n openuf/hook/openuf-rrb.sh
           bash -n openuf/etc/init.d/openuf-rrb || true  # rc.common sourcing, as openuf's

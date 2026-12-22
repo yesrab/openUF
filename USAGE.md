@@ -676,7 +676,7 @@ the LAN to a guessed socket. Two more DSA differences:
 - Per-port VLAN assignment is a **bridge move**, never `bridge-vlan`: `switchvlan.dsa_apply`
   takes the assigned socket out of `br-lan` and puts it into that VLAN's `br-openuf<id>`
   bridge — the same L2 a tagged SSID on that VLAN already uses. `br-lan` keeps the uplink
-  and the management address and nothing ever runs with `vlan_filtering`, so a wrong answer
+  and the management address and never runs with `vlan_filtering` (the VLAN's own bridge does while it holds a socket), so a wrong answer
   cannot strand the AP. Native VLAN only; a tagged-only port is refused out loud.
 
   **openUF turns MAC learning off on every socket it moves**, with a `config device`
@@ -1353,12 +1353,17 @@ release's plugin must declare `api 1`. `--unifi-roaming` / `--no-unifi-roaming` 
 question up front; `RRB_UNIFI_TAG=latest` installs the newest release unverified (or any tag by
 name), `RRB_UNIFI_DIR` an unpacked tree already on the device. Whether a newer release is still
 compatible, and moving the pin, is `tools/rrb-unifi-compat.sh` (it runs his contract tests
-against this tree and ours against his latest plugin; CI runs it weekly). On an existing device
-the same thing by hand:
+against this tree and ours against his latest plugin; CI runs it weekly).
+
+**Installing it after setup.** In LuCI, the openUF overview has a *Roaming with UniFi access
+points* section: it shows whether the translator and the plugin are in place and, when they are
+not, an **Install rrb-unifi** button that does what `setup.sh` does (the same pinned,
+checksum-verified release) and shows the installer's log. From a shell it is
+`openuf roaming --install`, and `openuf roaming --status` says what is installed. Or by hand:
 
 ```sh
 # on the AP, with internet
-wget -qO /tmp/rrb.tgz https://github.com/d-malinowski/unifi-openwrt-roaming/archive/refs/tags/v1.5.1.tar.gz
+wget -qO /tmp/rrb.tgz https://codeload.github.com/d-malinowski/unifi-openwrt-roaming/tar.gz/refs/tags/v1.5.1
 cd /tmp && tar xzf rrb.tgz && cd unifi-openwrt-roaming-*/
 sh rrb-unifi-setup install          # packages, translator, veth, the openUF plugin, a restart of openUF
 rrb-unifi-setup verify              # after the controller's next push (Force Provision makes it now)
@@ -1460,7 +1465,7 @@ device on lan3 --untagged--> lan3 -> br-openuf10 -> <uplink>.10 --tagged--> upli
 That a wired port and a wireless client on VLAN 10 land in the *same* bridge is the point,
 not a coincidence: they are one broadcast domain and the controller models them as one
 network. `br-lan` keeps the uplink socket, the unassigned sockets and the AP's management
-address, untouched, and nothing anywhere runs with `vlan_filtering`, so a wrong answer
+address, untouched, and never runs with `vlan_filtering`, so a wrong answer
 cannot strand the AP. The `bridge-vlan` route was rejected because turning `vlan_filtering`
 on `br-lan` means every VLAN, the management one included, must be declared exactly right
 or the device is stranded — and because an 8021q device on a bridge *port* claims tagged
@@ -1684,12 +1689,16 @@ hostapd's `macaddr_acl=2` (not a UCI option on 25.12, so a raw line), with the a
 raw lines on a non-EAP WLAN; **it fails closed** — a WLAN that asks for it and cannot have it
 (no usable server, a `wpad` with no RADIUS client) is not provisioned, loudly, since an open
 WLAN without its ACL admits everyone the setting exists to screen. Dynamic Authorization needs
-`fw_caps 0x100000`, which openUF claims: hostapd itself is the listener
-(`radius_das_port`, `radius_das_client=<ip> <secret>`, one UDP port per WLAN, 3800 + its index).
+`fw_caps 0x100000`, which openUF claims. Without the controller's dispatcher keys hostapd itself
+is the listener (`radius_das_port`, `radius_das_client=<ip> <secret>`, one UDP port per WLAN,
+3800 + its index). With them (`aaa.radius.dad.status=enabled`, since 2026-12-22) openUF listens
+on `aaa.radius.dad.port` (3799) for every client network the profile names, finds the WLAN by
+NAS-Identifier and relays to its hostapd, which then listens 10000 higher and hears only
+`127.0.0.1`. The old per-WLAN port stays open for its one client, so a RADIUS server pointed at
+3800 + index needs no change.
 Declined with reasons: the MAC formatting keys (`radius.macacl.format`/`emptypassword` only
 reach UniFi's patched hostapd; OpenWrt's always sends lower-case colon-separated, so match the
-server to that), `radius.dad.*` (the firmware relays through its own daemon; `das.*` carries the
-same information) and a RADIUS-assigned VLAN on a MAC-authenticated WLAN. ⚠️ No RADIUS server in
+server to that) and a RADIUS-assigned VLAN on a MAC-authenticated WLAN. ⚠️ No RADIUS server in
 either lab, so no client has been admitted, denied or disconnected.
 
 **Hotspot 2.0 / Passpoint**: a WPA-Enterprise WLAN with an ANQP/GAS profile on top, so the
@@ -2173,12 +2182,12 @@ accepts password logins is still your setting (`uci show dropbear`).
 
 ## 7. LLDP topology
 
-`lldpd` must be running for topology announcements to work.  openUF queries `lldpctl -f json` and includes the neighbor table in each inform payload so the controller can render the upstream switch on its topology map.
+`lldpd` must be running for topology announcements to work.  openUF queries `lldpctl -f json0` and includes the neighbor table in each inform payload so the controller can render the upstream switch on its topology map.
 
 Check LLDP status:
 ```sh
 lldpctl          # show neighbors
-lldpctl -f json  # JSON output (what openUF reads)
+lldpctl -f json0 # JSON output (what openUF reads)
 ```
 
 If `lldpd` is absent or returns no neighbors, `lldp.lua` returns an empty table — non-fatal.
@@ -2294,7 +2303,7 @@ grep -o '"mac":"[^"]*"' /etc/openuf/state.json # openUF's identity
 | A Passpoint WLAN's BSS does not come up after a profile change | A malformed value is a hostapd **parse error, and hostapd refuses the whole BSS**. `logread \| grep -i "Line \|Invalid"` right after a provision names the line; every mapped line was validated against a real hostapd by upstream, so a rejected one is a bug to report |
 | A WLAN with MAC Authentication on never appears | Skipped on purpose when openUF cannot set the ACL up: `logread \| grep "requires RADIUS MAC authentication"` gives the reason (no usable RADIUS server, or a `wpad-basic-*` with no RADIUS client). Provisioning it without the ACL would leave the WLAN open to everyone |
 | Every client is rejected on a MAC-authenticated WLAN | OpenWrt's hostapd always sends the MAC lower-case colon-separated as both User-Name and User-Password; the profile's MAC format keys only reach UniFi's patched hostapd. Match the server's user list to `00:00:5e:00:53:01`, or set the profile's format to colon-separated lower case |
-| CoA/Disconnect from the RADIUS server does nothing | `grep radius_das /var/run/hostapd-phy*.conf` must show `radius_das_client=<server ip> <secret>` and a `radius_das_port`; missing means the profile has no accounting server or "RADIUS DAS" is off. hostapd accepts requests only from the **first accounting server's** address |
+| CoA/Disconnect from the RADIUS server does nothing | `grep radius_das /var/run/hostapd-phy*.conf` must show a `radius_das_client` and a `radius_das_port`; missing means the profile has no accounting server or "RADIUS DAS" is off. The client is `<server ip> <secret>` when hostapd answers itself, and `127.0.0.1 <secret>` with the port 10000 higher when openUF's dispatcher does (then `logread \| grep das:` names every request it dropped and why). The per-WLAN port (3800 + index) takes requests only from the **first accounting server's** address; port 3799 from any client network the profile lists |
 | A client's Virtual Network Override does nothing | Every AP and switch in the site must claim `fw_caps 0x80000000` beside a ubios gateway — one device without it disables the feature site-wide. If the gate passes the keys arrive as `aaa.<n>.accept_mac.*`; `grep accept_mac` the `debug_dump_file` capture to see whether the controller sent them |
 | The override arrives but the client stays on the SSID's network | Read the accept list hostapd loaded: `cat /etc/openuf/macvlan-openuf_*` (openUF's file) and `/var/run/hostapd-<ifname>.maclist` (the one OpenWrt writes with a MAC Address Filter). An address openUF refused is logged with the reason: a VLAN it could not build, an allow list that does not permit it, a deny list that names it, or RADIUS MAC authentication on the WLAN |
 | A 5 GHz radio is on the wrong channel after a radar hit and stays there | `sed -n '/openuf-cron-begin/,/openuf-cron-end/p' /etc/crontabs/root` must carry `0 2 * * * /usr/bin/syswrapper.sh dfs-reset`; the controller pushes it only for a radio pinned to a DFS channel (`uci get wireless.<radio>.channel` a number, not `auto`). `/usr/bin/syswrapper.sh dfs-reset` asks for it now; `logread \| grep dfs-reset` gives the reason it was left alone, most often the non-occupancy list (`iw phy phy<N> channels` shows `DFS state: unavailable` with the time left) |
