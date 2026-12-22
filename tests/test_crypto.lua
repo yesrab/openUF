@@ -244,6 +244,69 @@ return {
 		end
 	},
 	{
+		-- lua-openssl 0.8.5 (OpenWrt 24.10's lua-openssl) has no isAAD flag on
+		-- ctx:update and encrypts the "AAD" as plaintext, so every inform
+		-- tag was wrong and the controller answered HTTP 400 for ever. On
+		-- such a build crypto.lua takes the ciphertext from lua-openssl
+		-- without AAD and computes the tag in plain Lua. _force_soft_tag
+		-- runs that path here whatever lua-openssl CI installed.
+		name = "crypto: GCM tag without lua-openssl's AAD flag (0.8.x, OpenWrt 24.10) matches the vectors",
+		fn = function()
+			if not crypto.gcm256_available() then
+				if os.getenv("OPENUF_REQUIRE_GCM") == "1" then
+					error("OPENUF_REQUIRE_GCM=1 but no GCM backend -- CI must install lua-openssl")
+				end
+				print("SKIP  plain-Lua GCM tag (no backend -- luarocks install --local openssl)")
+				return
+			end
+			assert_true(type(crypto._ossl_aad_flag()) == "boolean", "the AAD-flag probe answers")
+			local saved = crypto._force_soft_tag
+			crypto._force_soft_tag = true
+			local ok, err = pcall(function()
+				-- the pycryptodome vector of the known-answer test above
+				local key_hex = "000102030405060708090a0b0c0d0e0f"
+				local iv      = crypto.hex_to_bin("101112131415161718191a1b1c1d1e1f")
+				local b = {}
+				for i = 0, 39 do b[#b + 1] = string.char(i) end
+				local aad = table.concat(b)
+				local pt  = '{"_type":"state","probe":42}'
+				local ct, tag = crypto.aes_gcm_encrypt(key_hex, iv, pt, aad)
+				assert_eq(crypto.bin_to_hex(ct),
+					"bebca8c204c241aaec3ab0f6c05b4af5d9df50ed0264c2da93b2b5eb", "ciphertext")
+				assert_eq(crypto.bin_to_hex(tag), "245b6d60f69b94d3d94bc4e46ac809a7", "tag")
+				assert_eq(crypto.aes_gcm_decrypt(key_hex, iv, ct, tag, aad), pt, "decrypt")
+				assert_error(function()
+					crypto.aes_gcm_decrypt(key_hex, iv, ct, tag, string.rep("\2", 40))
+				end, "other AAD fails the tag")
+				assert_error(function()
+					crypto.aes_gcm_decrypt(key_hex, iv, ct, string.rep("\0", 16), aad)
+				end, "other tag fails")
+				-- a short AAD and a whole-block plaintext (Python cryptography)
+				ct, tag = crypto.aes_gcm_encrypt(key_hex, iv, "hello world json", "AADAADAADAAD")
+				assert_eq(crypto.bin_to_hex(ct), "adfb9bda129253e7a474a7a2cb5c40b9", "ciphertext, short AAD")
+				assert_eq(crypto.bin_to_hex(tag), "1b9137cd32caef75ca3c0d47603cabf4", "tag, short AAD")
+				-- AES-256, 12-byte nonce (remotelog's shape), AAD "hdr" (Python cryptography)
+				ct, tag = crypto.aes256_gcm_encrypt(string.rep("0", 64), string.rep("\0", 12),
+					string.rep("\0", 16), "hdr")
+				assert_eq(crypto.bin_to_hex(ct), "cea7403d4d606b6e074ec5d3baf39d18", "AES-256 ciphertext")
+				assert_eq(crypto.bin_to_hex(tag), "9718cd828b64f620fd56752a1ba47de9", "AES-256 tag")
+				-- a multi-block payload: the plain-Lua tag agrees with OpenSSL's
+				-- own wherever this lua-openssl does honour the flag
+				local big = string.rep('{"k":"0123456789abcdef"},', 40) .. "tail"
+				ct, tag = crypto.aes_gcm_encrypt(key_hex, iv, big, aad)
+				assert_eq(crypto.aes_gcm_decrypt(key_hex, iv, ct, tag, aad), big, "multi-block round trip")
+				if crypto._ossl_aad_flag() then
+					crypto._force_soft_tag = false
+					local ct2, tag2 = crypto.aes_gcm_encrypt(key_hex, iv, big, aad)
+					assert_bytes_eq(ct, ct2, "same ciphertext as OpenSSL's AAD path")
+					assert_bytes_eq(tag, tag2, "same tag as OpenSSL's AAD path")
+				end
+			end)
+			crypto._force_soft_tag = saved
+			if not ok then error(err, 0) end
+		end
+	},
+	{
 		name = "crypto: AES-256-GCM without lua-openssl raises rather than falling back",
 		fn = function()
 			if crypto.gcm256_available() then
