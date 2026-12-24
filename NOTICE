@@ -10,8 +10,13 @@ It contains work by several copyright holders:
     requires; it is distributed here as part of a GPL-3.0-or-later work.
 
   Copyright (C) 2026 Yesrab Ali <yesrab.ali111@gmail.com>
-    This repository's own work: the adaptations, the packaging (package/), the
-    LuCI app and theme.
+    The upstream yesrab/openUF work this fork tracks: the adaptations, the
+    packaging (package/), the LuCI app and theme.
+
+  Copyright (C) 2026 beimeowbei
+    The mt7531 fork's additions: ASIC bridge-vlan per-port VLANs, tagged
+    trunk downlinks, VNO fast-roaming fixes, and the Buffalo WSR-3200AX4S
+    profile.
 
   The 802.11r translator for genuine UniFi access points (d-malinowski's
     rrb-unifi, https://github.com/d-malinowski/unifi-openwrt-roaming,

@@ -5,6 +5,17 @@ Part of the agent notes: [CLAUDE.md](../../CLAUDE.md) is the index and holds the
 Read before an upstream sync, before touching `plugins.lua` or the rrb-unifi pin (the pin itself
 is described in [installers.md](installers.md)), and before committing fixtures.
 
+## This repository: beimeowbei/openUF-mt7531
+
+This tree is the mt7531 fork of yesrab/openUF (itself detached from
+jonasevcik/openUF, below). It tracks yesrab `main` -- last rebase 2026-12-24
+onto `9f81b6b` (upstream-sync-7 / v0.14.0) -- and adds the ASIC bridge-vlan
+per-port VLAN path, tagged trunk downlinks, VNO fast-roaming fixes and the
+Buffalo WSR-3200AX4S profile, hardware-verified on that board. Install and
+OTA defaults point at this fork; yesrab attribution stays in README Credits
+and NOTICE. The notes below are yesrab's, kept as provenance: their lab is
+the JioRouter pair, this fork's is the Buffalo.
+
 ## Upstream: jonasevcik/openUF is inspiration, not a parent
 
 This repository began as a fork of https://github.com/jonasevcik/openUF and was

@@ -93,7 +93,7 @@ Any dual-band OpenWrt device with **16 MB of flash or more** and about 5 MB free
 |---|---|
 | TP-Link Archer C5 v1 | The reference device, confirmed end to end |
 | TP-Link TL-WDR3500 v1 | Confirmed; 8 MB flash, needs a custom image with the crypto built in |
-| JioRouter AX6000 JIDU6101 and JIDU6J01 family | Confirmed; WiFi 6, DSA, the project's own lab APs |
+| JioRouter AX6000 JIDU6101 and JIDU6J01 family | Confirmed; WiFi 6, DSA, upstream yesrab's lab APs |
 | JioRouter AX6000 JIDU6J11 family | Qualcomm WiFi 6, five port netdevs. Hardware layout checked on a JIDU6J11 snapshot. Controller provisioning pending |
 | TP-Link Deco M4R v1 / v2 | Adopted and meshed on a v1 by a user |
 | Xiaomi Mi Router AX3000T | Confirmed upstream, WiFi 6 |
@@ -101,7 +101,7 @@ Any dual-band OpenWrt device with **16 MB of flash or more** and about 5 MB free
 | TP-Link Deco M5 v1 / v2 / v3 | From the OpenWrt sources, not yet run on the board |
 | TP-Link Deco M4R v4 | From the OpenWrt sources, not yet run on the board |
 | Dynalink DL-WRX36 | From the OpenWrt sources, not yet run on the board |
-| Buffalo WSR-3200AX4S | mt7531, custom profile; hardware-tested in this fork (per-port VLAN, tagged trunk, VNO fast-roam, 2026-12-24) |
+| Buffalo WSR-3200AX4S | mt7531, own profile; hardware-tested in this fork (per-port VLAN, tagged trunk, VNO fast-roam, 2026-12-24) |
 | TP-Link WR1043ND v2 | Single band; profile only |
 
 Anything else runs on a generic dual-band or single-band profile, or on one the installer

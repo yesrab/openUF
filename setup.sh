@@ -248,7 +248,7 @@ is asked interactively (or takes its default under --yes).
                               192.168.1.20/24  |  192.168.1.20,255.255.255.0
       --lan-gateway IP      default route for a static address
       --lan-dns "IP [IP]"   resolvers for a static address
-      --modelmap NAME       hardware profile, e.g. jiorouter-ax6000-jidu6101,
+      --modelmap NAME       hardware profile, e.g. buffalo-wsr-3200ax4s,
                             generic-dualband-ap, or "auto" to generate one
       --controller HOST     controller IP/hostname, or a full inform URL
                             (default: none — rely on L2 auto-discovery)
