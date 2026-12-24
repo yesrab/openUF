@@ -532,7 +532,13 @@ end
 -- opts.on_auth, when given, is a shell fragment run the moment an "auth"
 -- line arrives, with the station's MAC in $m. It exists for work that cannot
 -- wait for the next drain (see assoctrack.forget_shell). The MAC is checked
--- for shape before it reaches the fragment.
+-- for shape before it reaches the fragment. It runs on "assoc" too: an FT
+-- roam can associate without an auth notification, and both consumers (the
+-- set-evidence reset, the MAC-VLAN stale-FDB clear in
+-- ucihelper.mac_vlan_fdb_shell) want to have run before the station is
+-- authorized and its first data frame crosses -- assoc is still ahead of
+-- that, and running twice for an ordinary auth-then-assoc is harmless for
+-- both.
 M.COLLECTOR_SCRIPT = "/tmp/openuf-collect.sh"
 
 function M.collector_script(opts)
@@ -561,7 +567,7 @@ function M.collector_script(opts)
 	lines[#lines + 1] = "	read -r u _ < /proc/uptime"
 	if opts.on_auth then
 		lines[#lines + 1] = "	case \"$l\" in"
-		lines[#lines + 1] = "	*'{ \"auth\": {\"address\":\"'*)"
+		lines[#lines + 1] = "	*'{ \"auth\": {\"address\":\"'*|*'{ \"assoc\": {\"address\":\"'*)"
 		lines[#lines + 1] = "		m=${l#*'\"address\":\"'}; m=${m%%'\"'*}"
 		lines[#lines + 1] = "		case \"$m\" in"
 		lines[#lines + 1] = "		[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:"

@@ -2034,6 +2034,14 @@ function M.build_json(st, cfg, ufhw)
 	end
 	local mgmt_vlan = (cfg and cfg.net and cfg.net.lan_vlanid) or 1
 	local cpu_iface = iface_by_name[cfg and cfg.net and cfg.net.lan_cpueth]
+	-- Bridge-vlan opt-in: assigned sockets never leave br-lan, so the
+	-- br-openuf<vid> name read below cannot label their hosts. The
+	-- generated table itself is the record; read it once per pass.
+	local bvlan_sockets = {}
+	if M._switchvlan and M._switchvlan.bridge_vlan_sockets then
+		local ok_bv, m = pcall(M._switchvlan.bridge_vlan_sockets)
+		if ok_bv and type(m) == "table" then bvlan_sockets = m end
+	end
 
 	local port_table = {}
 	-- Sockets openUF moved out of the uplink bridge, for _host_fdb_want.
@@ -2191,6 +2199,7 @@ function M.build_json(st, cfg, ufhw)
 				-- bridge, which is the same thing as VLAN 1.
 				local port_vlan = sock_bridge
 					and tonumber(sock_bridge:match("^br%-openuf(%d+)$")) or nil
+				if not port_vlan then port_vlan = bvlan_sockets[p.ifname] end
 				if port_vlan == mgmt_vlan then port_vlan = nil end
 				entry.mac_table = arr(_filter_hosts(
 					M._sysinfo.mac_table, p.ifname, sock_bridge, allow_tap,
@@ -4540,10 +4549,29 @@ function M._parse_switch_system_cfg(sys_raw)
 		ports   = {},
 	}
 	-- Keep only ports carrying an actual override. The name/opmode-only
-	-- entries are inventory for every registry port and mean nothing.
+	-- entries are inventory for every registry port and mean nothing --
+	-- EXCEPT a disabled port. Disabling a port in the controller UI
+	-- (forward=disabled / the Disabled profile) removes its pvid and
+	-- matrix keys and flips its opmode, so the old filter dropped the
+	-- entry entirely and the port fell back to the C4 default:
+	-- native management + Allow All trunk, link up, clients served
+	-- (measured live on a Buffalo WSR-3200AX4S, 2026-12-24: ports 3/4
+	-- disabled in the UI still handed out IPs). Accept every spelling
+	-- the controller family uses for the same intent; a port whose
+	-- matrix excludes every VLAN and carries no pvid is the same
+	-- statement in matrix form.
 	for idx, p in pairs(ports) do
-		if p.pvid or next(p.vlans) then
-			out.ports[idx] = {pvid = tonumber(p.pvid), vlans = p.vlans}
+		local disabled = p.opmode == "disabled" or p.forward == "disabled"
+			or p.status == "disabled"
+		if not disabled and not p.pvid and next(p.vlans) then
+			disabled = true
+			for _, mode in pairs(p.vlans) do
+				if mode ~= "exclude" then disabled = false break end
+			end
+		end
+		if p.pvid or next(p.vlans) or disabled then
+			out.ports[idx] = {pvid = tonumber(p.pvid), vlans = p.vlans,
+				disabled = disabled or nil}
 		end
 	end
 	return out
@@ -5154,9 +5182,33 @@ function M.handle_response(json_str, st, cfg)
 			local port_vlans = {}
 			if M._switchvlan and M._switchvlan.dsa_members
 				and not (cfg and cfg.vlan and cfg.vlan.ports) then
-				local ok_pv, m = pcall(M._switchvlan.dsa_members, sw, cfg, dsa_uplink_port())
-				if ok_pv then
-					for vid in pairs(m or {}) do port_vlans[vid] = true end
+				if M._switchvlan.bridge_vlan_enabled
+					and M._switchvlan.bridge_vlan_enabled(cfg)
+					and M._switchvlan.bvlan_members then
+					-- Bridge-vlan path: tagged trunk VIDs need their
+					-- L2 kept alive too, not just native assignments,
+					-- or the WiFi pass prunes br-openuf<vid> under a
+					-- trunk row that still names the VID.
+					local ok_pv, assigned, tagged = pcall(
+						M._switchvlan.bvlan_members, sw, cfg,
+						dsa_uplink_port(), M._wireless_vlans(vap_table))
+					if ok_pv then
+						local mgmt = (cfg and cfg.net
+							and cfg.net.lan_vlanid) or 1
+						for _, vid in pairs(assigned or {}) do
+							if vid ~= mgmt then port_vlans[vid] = true end
+						end
+						for _, set in pairs(tagged or {}) do
+							for vid in pairs(set) do
+								port_vlans[vid] = true
+							end
+						end
+					end
+				else
+					local ok_pv, m = pcall(M._switchvlan.dsa_members, sw, cfg, dsa_uplink_port())
+					if ok_pv then
+						for vid in pairs(m or {}) do port_vlans[vid] = true end
+					end
 				end
 			end
 
@@ -5220,6 +5272,7 @@ function M.handle_response(json_str, st, cfg)
 					-- inside `type(sys_raw) == "string"`, never on a noop.
 					local had_applied = st.swvlan_backup ~= nil
 						or st.dsa_brlan_ports ~= nil
+						or st.bvlan_backup ~= nil
 					if (sw and not sw.enabled) or (sw == nil and had_applied) then
 						-- Explicit disable: unticking the device-level "Port
 						-- VLAN" box keeps the switch.* block on the wire with
@@ -5249,6 +5302,15 @@ function M.handle_response(json_str, st, cfg)
 						-- br-lan holding the port ORDER openUF had left it in.
 						if (cfg and cfg.vlan and cfg.vlan.ports)
 							and #wireless_vlans > 0 then
+							M._switchvlan.apply(sw, cfg, st, wireless_vlans,
+								uplink_phys, uplink_ifname)
+						elseif M._switchvlan.bridge_vlan_enabled
+							and M._switchvlan.bridge_vlan_enabled(cfg) then
+							-- Bridge-vlan opt-in: Port VLAN off shrinks the
+							-- table to the management row plus whatever the
+							-- tagged SSIDs still need declared; restore()
+							-- would tear the table down under a live IoT
+							-- WLAN and strand its tagged uplink frames.
 							M._switchvlan.apply(sw, cfg, st, wireless_vlans,
 								uplink_phys, uplink_ifname)
 						else
@@ -8196,8 +8258,23 @@ function M._rrm_tick(cfg, st)
 		-- only: the radar event comes off the control socket, so a DFS-only
 		-- site pays for the monitors and not for the subscriber.
 		if rrm_on or assoc_on then
+			-- The auth hook carries two fragments. Connection tracking's
+			-- set-evidence reset runs only while it is on. The MAC-VLAN
+			-- stale-FDB clear (ucihelper.mac_vlan_fdb_shell) runs whenever
+			-- the collector does: a Virtual Network Override client roaming
+			-- in from a genuine AP needs it whether or not the controller
+			-- asked for connection reports, and it costs one grep per
+			-- authentication. With both enrichment and connection tracking
+			-- off there is no collector and no clear -- the roam then waits
+			-- for FDB ageing, as it did before the clear existed.
+			local on_auth = M._ucihelper and M._ucihelper.mac_vlan_fdb_shell
+				and M._ucihelper.mac_vlan_fdb_shell("m") or nil
+			if assoc_on then
+				local forget = M._assoctrack.forget_shell("m")
+				on_auth = on_auth and (forget .. "; " .. on_auth) or forget
+			end
 			pcall(rrm.collector_ensure,
-				assoc_on and {on_auth = M._assoctrack.forget_shell("m"), fdb = true} or nil)
+				{on_auth = on_auth, fdb = assoc_on or nil})
 			-- A collector is wanted again, so whatever the latch below learned
 			-- about there not being one no longer holds.
 			M._collector_reaped = false

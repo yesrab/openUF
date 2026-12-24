@@ -35,15 +35,21 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   member and never evicts anyone else; `apply_config`'s `keep_vlans` keeps a wired-only
   VLAN's bridge alive. The ledger is `st.dsa_brlan_ports`, and a push with no `switch.*`
   keys counts as "off" only while a ledger exists.
-- **A moved DSA socket, and the tagged uplink sub-device, run with MAC learning OFF, and
-  that is not optional.** The VLAN bridge is software but the socket is a port on the same
-  ASIC as the uplink, and the ASIC has ONE address table: with learning on it files the
-  attached device against the socket and hardware-drops every VLAN-tagged reply to it,
-  while outbound stays perfect and every counter says the move worked (upstream: 4 DHCP
-  DISCOVERs out, nothing back; 2 ms OFFER with learning off). `dsa_apply` writes
+- **A moved DSA socket and the tagged uplink sub-device run with MAC learning OFF,
+  and that is not optional.** The
+  VLAN bridge is software but the socket is a port on the same ASIC as the uplink, and
+  the ASIC has ONE address table: with learning on it files the attached device against
+  the socket and hardware-drops every VLAN-tagged reply to it, while outbound stays
+  perfect and every counter says the move worked (upstream: 4 DHCP DISCOVERs out,
+  nothing back; 2 ms OFFER with learning off). `dsa_apply` writes
   `openuf_brport<vid>_<socket>` (`learning '0'`), `ensure_vlan_network` writes
   `openuf_brport<vid>` for `<uplink>.<vid>`; both are swept by `prune_vlan_networks` and
-  `dsa_restore`. The bill: that socket's hosts vanish from `bridge fdb`, the only
+  `dsa_restore`. ⚠️ Do NOT extend this to the physical uplink socket: on a Buffalo
+  WSR-3200AX4S (mt7531, 2026-12-22) learning off on `wan` fixed moved-socket unicast
+  briefly, then poisoned the main network within ~40 min (unknown-unicast flooding,
+  host misattribution, IoT devices dropping). That writer was removed; the mt7531
+  path is the opt-in bridge-vlan table (`bridge_vlan_ports`), verified 2026-12-23.
+  The moved socket's bill: that socket's hosts vanish from `bridge fdb`, the only
   wired-host source on DSA. `switchvlan.reconcile_mac_taps` pays it with an nft
   bridge-family tap (`table bridge openuf_learn`, sets `portmacs` and `portips`, 5-minute
   timeouts), read by `sysinfo.mac_table(ifname, bridge, allow_tap)` only when the FDB is
@@ -66,6 +72,17 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   before the port, port out before the guard, one atomic `nft -f` (not `util.nft_apply`,
   whose fallback deletes the table first). Never move that port into UCI: netifd would
   bring it up at boot, before any guard exists.
+- **A MAC-VLAN (Virtual Network Override) station roaming in from another AP carries a stale
+  FDB entry on the uplink, and nothing displaces it.** Its address was learned in `br-lan` from
+  flooded frames while it was on the genuine AP; here it learns again on the dynamic-VLAN bridge
+  (`br-openuf<vid>`), a different bridge, so both entries coexist and unicast DHCP replies follow
+  the stale one back out the uplink -- 169.254 until ageing (Buffalo WSR-3200AX4S, 2026-12-22;
+  deleting the uplink entry by hand restored DHCP at once). Per-port VLANs are immune because
+  learning is off on moved sockets; the wireless path instead clears a listed station's `master`
+  FDB entries at authentication, in the collector's auth hook (`ucihelper.mac_vlan_fdb_shell`,
+  composed in `inform._rrm_tick`). That makes the fix collector-dependent: enrichment and
+  connection tracking both off means no collector and no clear. The hook also fires on `assoc`,
+  because an FT roam may never emit `auth`.
 - **IGMP snooping is sysfs, never `/etc/config/network`** (`mcsnoop.lua`, `config.igmp_snooping`).
   `br-lan`'s `config device` belongs to the installer or the operator; the three values a U6 Pro
   sets are written to the running bridge and re-checked once a minute because netifd re-creating
@@ -78,3 +95,33 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   bridge is not written (the DSA presets' `lan_cpueth = "br-lan"` would bind lldpd to the one
   netdev it hears nothing on); a `cid_interface` equal to `net.lan_name` (what `setup.sh` and
   `openuf-convert.sh` write) is left as it is.
+- **Bridge-vlan per-port VLAN is opt-in (`bridge_vlan_ports`, default off) and single-owner.**
+  The bridge-move is broken on mt7531 (Buffalo WSR-3200AX4S, 2026-12-22/23): unicast
+  blackholed, learning-off-on-uplink floods the main network within ~40 min. With the
+  opt-in, `switchvlan.bvlan_apply` generates the whole `openuf_bvlan<vid>` table on
+  `br-lan` (management row from the modelmap constant, uplink `u*` there and `t` in
+  every other row, tagged-SSID/PPSK/VNO VIDs declared from `wireless_vlans`) and moves
+  management to `br-lan.<mgmt_vid>` in the SAME commit -- netifd auto-enables
+  vlan_filtering when any bridge-vlan section exists and `local '1'` is tagged-only CPU
+  membership, so table-without-migration strands management (measured). Foreign
+  bridge-vlan sections on br-lan are refused, never adopted/deleted. Sockets never
+  leave br-lan, learning stays on, the nft tap has nothing to do, and wired-host
+  `host.vlan` comes from `switchvlan.bridge_vlan_sockets` (no `br-openuf<vid>` name to
+  read). `ensure_vlan_network`'s `br-lan.<vid>` + learning-off override stays as-is
+  under IVL. Ledger `st.bvlan_backup`; disabling the opt-in or `restore()` removes the
+  table and restores management shape in one commit. Tagged downlinks work on
+  this path only: `bvlan_members` honours the whole matrix (Block All = exclude,
+  Custom = tagged list, Allow All = tagged on every slot VID, expanded to every
+  VID in the push incl. wireless/VNO; a port with no override defaults to native
+  management + Allow All, PROTOCOL-VALIDATION.md C4). So an Allow All/default port
+  really trunks once this code runs -- segmentation is the controller's Block All
+  setting, as on a real U6-IW. The bridge-move path still refuses tagged.
+  Under the opt-in, wireless VLANs also change shape: `ensure_vlan_network`
+  points `openuf_vlan<vid>` at `br-lan.<vid>` instead of building
+  `br-openuf<vid>`, so netifd's vlan hotplug puts the VAP/dynamic-VLAN netdev
+  in br-lan with that VID untagged/PVID and DSA assisted learning can replace
+  a roam-in station's stale ASIC entry (the collector clear cannot reach
+  `self` entries; static FDB adds are Invalid argument on mt7531, probed
+  2026-12-24). Gate-off keeps the soft bridge. Hardware verification pending:
+  hotplug PVID for VID≠mgmt, assisted-learning replacement at FT roam,
+  reverse-roam ARL scoping.

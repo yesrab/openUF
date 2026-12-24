@@ -101,11 +101,23 @@ Any dual-band OpenWrt device with **16 MB of flash or more** and about 5 MB free
 | TP-Link Deco M5 v1 / v2 / v3 | From the OpenWrt sources, not yet run on the board |
 | TP-Link Deco M4R v4 | From the OpenWrt sources, not yet run on the board |
 | Dynalink DL-WRX36 | From the OpenWrt sources, not yet run on the board |
+| Buffalo WSR-3200AX4S | mt7531, own profile; hardware-tested (per-port VLAN, tagged trunk, VNO fast-roam, 2026-12-24) |
 | TP-Link WR1043ND v2 | Single band; profile only |
 
 Anything else runs on a generic dual-band or single-band profile, or on one the installer
 generates from the running device. Details, caveats and the identity each board presents
 are in [REFERENCE.md § Supported hardware](REFERENCE.md#supported-hardware).
+
+On mt7531 the per-port VLAN path is the bridge-vlan table
+(`bridge_vlan_ports`), verified on the Buffalo WSR-3200AX4S, which now
+ships its own profile (`buffalo-wsr-3200ax4s`). setup.sh detects an
+MT7531 DSA switch (device tree, board name, or the profile's
+`dev.conf.switch_chip`) and enables the gate by default there --
+nowhere else; `--no-bridge-vlan-ports` opts out.
+Do not revive the earlier workaround of turning MAC learning off on the
+physical uplink socket: on that board (2026-12-22) it appeared to fix
+moved-socket unicast, then poisoned the main network within ~40 minutes
+(unknown-unicast flooding, hosts misattributed, IoT devices dropping).
 
 ## Install
 
@@ -133,8 +145,13 @@ the controller's address), and **Adopt** does the rest.
 Unattended, with every answer as an option:
 
 ```sh
+# Auto-detect the board (Buffalo WSR-3200AX4S and other known boards need no --modelmap):
 wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
-    --yes --controller 10.0.0.5 --modelmap jiorouter-ax6000-jidu6101 --no-reboot
+    --yes --controller 10.0.0.5 --no-reboot
+
+# Or name the hardware profile explicitly:
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
 ```
 
 `sh setup.sh --help` lists them all. The packages alone, from the
