@@ -1494,7 +1494,8 @@ keeps its old lease on the wrong subnet — bounce the port or power-cycle the d
 **mt7531 boards: `bridge_vlan_ports`.** The bridge-move above is broken on the
 MT7531 switch (measured on a Buffalo WSR-3200AX4S, 2026-12-22: DHCP completes, unicast
 to the gateway is blackholed by the ASIC's single address table, and the learning-off
-workaround floods the main network within the hour). On such a board, set
+workaround floods the main network within the hour). setup.sh detects the MT7531 (device tree / board / profile) and enables
+it by default there (`--no-bridge-vlan-ports` opts out); by hand it is
 `bridge_vlan_ports = true` (UCI: `option bridge_vlan_ports '1'`): openUF then generates
 the whole `config bridge-vlan` table on `br-lan` from the controller's assignments --
 sections `openuf_bvlan<id>`, every socket native in exactly one VLAN, the uplink tagged

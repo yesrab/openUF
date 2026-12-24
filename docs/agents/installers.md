@@ -57,6 +57,14 @@ Other things to preserve:
   5.1 with luabitop).
 - **Value-taking options** must go through `need_val`, or a forgotten value silently
   configures the empty string.
+- **`bridge_vlan_ports` defaults ON only on a detected MT7531 DSA switch**
+  (`detect_mt7531`: device-tree compatible, known board name, or the chosen
+  profile's `dev.conf.switch_chip`), because the socket-move blackholes
+  unicast there and rewriting the management bridge is not a default for
+  boards that do not need it. `--no-bridge-vlan-ports` opts out,
+  `--bridge-vlan-ports` forces it (DSA only, refused otherwise). Both
+  install paths write it: headless via `conf_set`, packages via UCI.
+  `tests/test_setup_bvlan.lua` extracts and runs the shipped detector.
 
 ### Testing it without hardware
 

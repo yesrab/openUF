@@ -108,8 +108,12 @@ Anything else runs on a generic dual-band or single-band profile, or on one the 
 generates from the running device. Details, caveats and the identity each board presents
 are in [REFERENCE.md § Supported hardware](REFERENCE.md#supported-hardware).
 
-On mt7531 the per-port VLAN path is the opt-in bridge-vlan table
-(`bridge_vlan_ports`, default off), verified on the Buffalo WSR-3200AX4S.
+On mt7531 the per-port VLAN path is the bridge-vlan table
+(`bridge_vlan_ports`), verified on the Buffalo WSR-3200AX4S, which now
+ships its own profile (`buffalo-wsr-3200ax4s`). setup.sh detects an
+MT7531 DSA switch (device tree, board name, or the profile's
+`dev.conf.switch_chip`) and enables the gate by default there --
+nowhere else; `--no-bridge-vlan-ports` opts out.
 Do not revive the earlier workaround of turning MAC learning off on the
 physical uplink socket: on that board (2026-12-22) it appeared to fix
 moved-socket unicast, then poisoned the main network within ~40 minutes

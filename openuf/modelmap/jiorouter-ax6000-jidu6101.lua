@@ -38,6 +38,10 @@ dev.conf = {}
 -- looks at it, so a map without this field is still perfectly valid.
 dev.openwrt_boards = {"jiorouter,ax6000-jidu6101"}
 
+-- Switch ASIC: setup.sh enables bridge_vlan_ports by default on mt7531
+-- (the bridge-move blackholes unicast there; see switchvlan.lua).
+dev.conf.switch_chip = "mt7531"
+
 -- OpenWrt network layout.
 --
 -- lan_cpueth is "br-lan", the LAN BRIDGE, not a port -- and on this board that
