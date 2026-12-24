@@ -145,8 +145,13 @@ the controller's address), and **Adopt** does the rest.
 Unattended, with every answer as an option:
 
 ```sh
+# Auto-detect the board (Buffalo WSR-3200AX4S and other known boards need no --modelmap):
 wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
-    --yes --controller 10.0.0.5 --modelmap jiorouter-ax6000-jidu6101 --no-reboot
+    --yes --controller 10.0.0.5 --no-reboot
+
+# Or name the hardware profile explicitly:
+wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
 ```
 
 `sh setup.sh --help` lists them all. The packages alone, from the

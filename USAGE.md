@@ -88,6 +88,19 @@ adopted `state.json`, else `conf.lua`'s default) actually is `https://`.
 wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh
 ```
 
+Unattended, with every answer as an option. Known boards (e.g. the Buffalo
+WSR-3200AX4S) are auto-detected, so `--modelmap` can be omitted:
+
+```sh
+# Auto-detect the board:
+wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --no-reboot
+
+# Or name the hardware profile explicitly:
+wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
+```
+
 This is the path to use unless you have a reason not to. It does everything in this
 guide's sections 1–3 plus the access-point conversion, in an order chosen so a failure
 never leaves the device unreachable — see REFERENCE.md's Quick start for the phase list
@@ -503,6 +516,10 @@ dev = dofile("modelmap/deco-m4r-v1.lua")
 -- For TP-Link Deco M4R v4 (MT7621 / ramips — a DSA board whose two sockets are the netdevs
 -- eth0 and eth1; presents as a UAP-AC-HD):
 dev = dofile("modelmap/deco-m4r-v4.lua")
+
+-- For Buffalo WSR-3200AX4S (MT7622 + MT7531 DSA; presents as a U6-InWall;
+-- setup.sh auto-detects it and enables bridge_vlan_ports):
+dev = dofile("modelmap/buffalo-wsr-3200ax4s.lua")
 
 -- For JioRouter AX6000 JIDU6101 (MT7986A / filogic — a DSA board):
 dev = dofile("modelmap/jiorouter-ax6000-jidu6101.lua")
