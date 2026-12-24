@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yesrab/openUF/actions/workflows/test.yml"><img src="https://github.com/yesrab/openUF/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <a href="https://github.com/yesrab/openUF/releases"><img src="https://img.shields.io/github/v/release/yesrab/openUF?label=release" alt="Release"></a>
+  <a href="https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml"><img src="https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/beimeowbei/openUF-mt7531/releases"><img src="https://img.shields.io/github/v/release/beimeowbei/openUF-mt7531?label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <a href="https://www.lua.org/"><img src="https://img.shields.io/badge/Lua-5.1-blue.svg" alt="Lua 5.1"></a>
 </p>
@@ -124,7 +124,7 @@ moved-socket unicast, then poisoned the main network within ~40 minutes
 One command on the device, over SSH:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh
+wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh
 ```
 
 The guided installer identifies the board, asks the few things it cannot know, and does
@@ -145,12 +145,12 @@ the controller's address), and **Adopt** does the rest.
 Unattended, with every answer as an option:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --modelmap jiorouter-ax6000-jidu6101 --no-reboot
 ```
 
 `sh setup.sh --help` lists them all. The packages alone, from the
-[release page](https://github.com/yesrab/openUF/releases):
+[release page](https://github.com/beimeowbei/openUF-mt7531/releases):
 
 ```sh
 apk add --allow-untrusted ./openuf-<ver>.apk ./luci-app-openuf-<ver>.apk   # OpenWrt 25.12
@@ -175,7 +175,7 @@ troubleshooting.
 
 ## Contributing
 
-Issues and pull requests are welcome at [github.com/yesrab/openUF](https://github.com/yesrab/openUF).
+Issues and pull requests are welcome at [github.com/beimeowbei/openUF-mt7531](https://github.com/beimeowbei/openUF-mt7531).
 
 **Report a problem** with the board and OpenWrt version, the controller version, and the
 output of `openuf status` and `logread -e openuf` on the device. Say what the controller
@@ -210,7 +210,9 @@ thing.
 
 ## Credits
 
-openUF began as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) and
+This mt7531 fork tracks [yesrab/openUF](https://github.com/yesrab/openUF), adding
+ASIC bridge-vlan per-port VLANs, tagged trunks and VNO fast-roaming for MT7531
+switches. openUF began as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) and
 still exchanges work with it. Fast roaming with genuine UniFi APs is
 [d-malinowski/unifi-openwrt-roaming](https://github.com/d-malinowski/unifi-openwrt-roaming),
 whose translator and openUF plugin the installer offers to set up. Remote logging, the rollback

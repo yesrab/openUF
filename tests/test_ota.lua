@@ -85,7 +85,7 @@ return {
 			assert_eq(d.latest, "0.5.0", "the release's number")
 			assert_eq(d.tag, "v0.5.0", "and its tag")
 			assert_true(d.newer, "0.5.0 is newer than 0.4.1")
-			assert_eq(d.url, "https://github.com/yesrab/openUF/releases/tag/v0.5.0", "release notes")
+			assert_eq(d.url, "https://github.com/beimeowbei/openUF-mt7531/releases/tag/v0.5.0", "release notes")
 			assert_eq(table.concat(d.packages, ","), "openuf,luci-app-openuf",
 				"the theme is at the release's version already and is left out")
 			assert_eq(d.error, cjson.null, "no error")
@@ -157,16 +157,16 @@ return {
 			local plan = f and f:read("*a") or ""
 			if f then f:close() end
 			done()
-			local base = "https://github.com/yesrab/openUF/releases/download/v0.5.0/"
+			local base = "https://github.com/beimeowbei/openUF-mt7531/releases/download/v0.5.0/"
 			local sha = string.rep("ab", 32)
 			-- The fifth field is the API's address of the same file, the one
 			-- uclient-fetch can actually download from; one that is not under
 			-- this repository's API is replaced by "-", the file itself kept.
 			assert_eq(plan, "openuf openuf-0.5.0-r1.apk " .. base .. "openuf-0.5.0-r1.apk " .. sha
-					.. " https://api.github.com/repos/yesrab/openUF/releases/assets/7000\n"
+					.. " https://api.github.com/repos/beimeowbei/openUF-mt7531/releases/assets/7000\n"
 				.. "luci-app-openuf luci-app-openuf-0.5.0-r1.apk " .. base .. "luci-app-openuf-0.5.0-r1.apk " .. sha .. " -\n"
 				.. "luci-theme-halo luci-theme-halo-1.1.0-r1.apk " .. base .. "luci-theme-halo-1.1.0-r1.apk " .. sha
-					.. " https://api.github.com/repos/yesrab/openUF/releases/assets/7004\n",
+					.. " https://api.github.com/repos/beimeowbei/openUF-mt7531/releases/assets/7004\n",
 				"three packages, the release's own URLs, sha256 each; not openuf-crypto, not another host's 9.9.9")
 		end
 	},
