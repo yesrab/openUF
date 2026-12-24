@@ -1120,6 +1120,22 @@ return {
 		end
 	},
 	{
+		name = "inform packet: _parse_switch_system_cfg keeps a disabled port",
+		fn = function()
+			-- Disabling ports 3/4 in the UI (Buffalo, 2026-12-24) removed
+			-- their pvid/matrix keys; the old filter dropped the entries
+			-- and the ports fell back to native+Allow All, link up.
+			local sw = inform._parse_switch_system_cfg(
+				"switch.status=enabled\nswitch.vlan.status=enabled\n"
+				.. "switch.port.3.name=3-55\nswitch.port.3.opmode=disabled\n"
+				.. "switch.port.4.name=4-88\nswitch.port.4.forward=disabled\n"
+				.. "switch.vlan.1.id=1\nswitch.vlan.1.mode=untagged\n"
+				.. "switch.vlan.1.status=enabled\n")
+			assert_true(sw.ports[3].disabled, "opmode=disabled kept")
+			assert_true(sw.ports[4].disabled, "forward=disabled kept")
+		end
+	},
+	{
 		name = "inform packet: minrssi survives the triple rename (wire -> UCI -> readback -> dBm)",
 		fn = function()
 			-- The value crosses three renames no per-side test covers as one

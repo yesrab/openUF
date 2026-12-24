@@ -1926,6 +1926,68 @@ return {
 		end
 	},
 	{
+		name = "switchvlan: disabled port excluded from bvlan table, link down/up",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				local function push(disabled)
+					return {enabled = true,
+						vlans = {[1] = {enabled = true},
+							[10] = {enabled = true}},
+						ports = {
+							[1] = {pvid = 10, vlans = {[1] = "exclude",
+								[10] = "untagged"}},
+							[3] = disabled and {disabled = true, vlans = {}}
+								or {pvid = 1, vlans = {[1] = "untagged",
+									[10] = "exclude"}},
+						}}
+				end
+				assert_true(switchvlan.apply(push(true), BUFFALO_CFG, st,
+					{10}, nil, "wan"), "disable applies")
+				assert_eq(joined(u, "openuf_bvlan1"), "lan2:u*,lan4:u*,wan:u*",
+					"disabled lan3 in no row (lan2/lan4 default Allow All"
+					.. " would tag 10, checked below)")
+				assert_eq(joined(u, "openuf_bvlan10"),
+					"lan1:u*,lan2:t,lan4:t,wan:t", "no lan3 anywhere")
+				local down = false
+				for _, c in ipairs(cmds) do
+					if c:find("ip link set dev lan3 down") then down = true end
+				end
+				assert_true(down, "link taken down")
+				assert_true(st.disabled_ports.lan3, "ledger holds lan3")
+				assert_true(switchvlan.apply(push(false), BUFFALO_CFG, st,
+					{10}, nil, "wan"), "re-enable applies")
+				assert_eq(joined(u, "openuf_bvlan1"),
+					"lan2:u*,lan3:u*,lan4:u*,wan:u*", "lan3 back native")
+				local up = false
+				for _, c in ipairs(cmds) do
+					if c:find("ip link set dev lan3 up") then up = true end
+				end
+				assert_true(up, "link raised on re-enable")
+				assert_nil(st.disabled_ports, "ledger spent")
+			end)
+		end
+	},
+	{
+		name = "switchvlan: disabled port leaves br-lan with the gate off",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				local sw = {enabled = true,
+					vlans = {[1] = {enabled = true}},
+					ports = {[3] = {disabled = true, vlans = {}}}}
+				assert_true(switchvlan.apply(sw, buffalo_cfg(false), st,
+					{}, nil, "wan"), "bridge-move disable applies")
+				assert_eq(joined(u, "brlan"), "lan1,lan2,wan,lan4",
+					"disabled lan3 removed from br-lan")
+			end)
+		end
+	},
+	{
 		name = "switchvlan/bvlan: gate defaults off and detect_backend sees the table as DSA",
 		fn = function()
 			assert_false(switchvlan.bridge_vlan_enabled({}), "no config, off")

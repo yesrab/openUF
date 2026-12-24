@@ -4549,10 +4549,29 @@ function M._parse_switch_system_cfg(sys_raw)
 		ports   = {},
 	}
 	-- Keep only ports carrying an actual override. The name/opmode-only
-	-- entries are inventory for every registry port and mean nothing.
+	-- entries are inventory for every registry port and mean nothing --
+	-- EXCEPT a disabled port. Disabling a port in the controller UI
+	-- (forward=disabled / the Disabled profile) removes its pvid and
+	-- matrix keys and flips its opmode, so the old filter dropped the
+	-- entry entirely and the port fell back to the C4 default:
+	-- native management + Allow All trunk, link up, clients served
+	-- (measured live on a Buffalo WSR-3200AX4S, 2026-12-24: ports 3/4
+	-- disabled in the UI still handed out IPs). Accept every spelling
+	-- the controller family uses for the same intent; a port whose
+	-- matrix excludes every VLAN and carries no pvid is the same
+	-- statement in matrix form.
 	for idx, p in pairs(ports) do
-		if p.pvid or next(p.vlans) then
-			out.ports[idx] = {pvid = tonumber(p.pvid), vlans = p.vlans}
+		local disabled = p.opmode == "disabled" or p.forward == "disabled"
+			or p.status == "disabled"
+		if not disabled and not p.pvid and next(p.vlans) then
+			disabled = true
+			for _, mode in pairs(p.vlans) do
+				if mode ~= "exclude" then disabled = false break end
+			end
+		end
+		if p.pvid or next(p.vlans) or disabled then
+			out.ports[idx] = {pvid = tonumber(p.pvid), vlans = p.vlans,
+				disabled = disabled or nil}
 		end
 	end
 	return out

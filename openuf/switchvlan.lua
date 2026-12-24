@@ -351,6 +351,7 @@ function M.apply(sw, cfg, st, wireless_vlans, uplink_phys, uplink_ifname)
 	-- Invert the per-port matrix into per-VLAN membership.
 	local members_by_vlan = {}
 	for port_idx, p in pairs((sw and sw.enabled and sw.ports) or {}) do
+		if p.disabled then p = {vlans = {}} end
 		local phys, why = M.physical_port(cfg, port_idx, uplink_phys)
 		if not phys then
 			io.stderr:write(("switchvlan: skipping port_idx %d (%s)\n")
@@ -660,6 +661,53 @@ end
 --
 -- A port whose native VLAN is the management VLAN is deliberately absent from
 -- the result: its home is br-lan, which is where it already is.
+-- Sockets the controller disabled (inform's parser: opmode/forward/
+-- status=disabled, or an all-exclude matrix with no pvid). A disabled
+-- port must forward nothing: excluded from every bridge-vlan row
+-- (gate on), removed from every bridge (gate off), and link-down --
+-- the shape a real U6-IW's mcad writes into the ASIC. The uplink is
+-- never disabled here: stranding management on a misread field is
+-- worse than ignoring a disable aimed at the uplink socket.
+function M.disabled_sockets(sw, cfg, uplink_ifname)
+	local out = {}
+	if not (sw and sw.enabled and sw.ports) then return out end
+	for idx, p in pairs(sw.ports) do
+		if p.disabled then
+			local ifname = M.dsa_ifname(cfg, idx, uplink_ifname)
+			if ifname then out[ifname] = true end
+		end
+	end
+	return out
+end
+
+-- Link-state half of port-disable. st.disabled_ports is the ledger of
+-- sockets WE took down, so re-enabling only raises those -- an
+-- operator's own `ip link set down` is never undone by a push.
+-- ifnames are modelmap strings, validated before they reach a shell.
+function M.enforce_disabled_links(disabled, st)
+	local prev = (st and st.disabled_ports) or {}
+	local cmds = {}
+	for ifname in pairs(disabled or {}) do
+		if ifname:match("^[%w_%-%.]+$") then
+			cmds[#cmds + 1] = "ip link set dev " .. ifname .. " down"
+		end
+	end
+	for ifname in pairs(prev) do
+		if not (disabled or {})[ifname]
+			and ifname:match("^[%w_%-%.]+$") then
+			cmds[#cmds + 1] = "ip link set dev " .. ifname .. " up"
+		end
+	end
+	table.sort(cmds)
+	for _, c in ipairs(cmds) do M._exec(c .. " 2>/dev/null") end
+	if st then
+		local ledger = {}
+		for ifname in pairs(disabled or {}) do ledger[ifname] = true end
+		st.disabled_ports = next(ledger) and ledger or nil
+	end
+	return cmds
+end
+
 function M.dsa_members(sw, cfg, uplink_ifname)
 	local out = {}
 	if not (sw and sw.enabled and sw.ports) then return out end
@@ -669,6 +717,7 @@ function M.dsa_members(sw, cfg, uplink_ifname)
 	table.sort(idxs)
 	for _, port_idx in ipairs(idxs) do
 		local p = sw.ports[port_idx]
+		if p.disabled then p = {vlans = {}} end
 		local ifname, why = M.dsa_ifname(cfg, port_idx, uplink_ifname)
 		if not ifname then
 			io.stderr:write(("switchvlan: skipping port_idx %s (%s)\n")
@@ -770,6 +819,7 @@ function M.dsa_apply(sw, cfg, st, uplink_ifname)
 	end
 
 	local members = M.dsa_members(sw, cfg, uplink_ifname)
+	local disabled = M.disabled_sockets(sw, cfg, uplink_ifname)
 
 	-- Every socket openUF is entitled to move: the modelmap's ports, minus the
 	-- uplink and anything unmappable. Anything outside this set is the user's
@@ -791,7 +841,7 @@ function M.dsa_apply(sw, cfg, st, uplink_ifname)
 	local lan_ports = as_list(cursor:get("network", lan_sec, "ports"))
 	local keep, dropped = {}, false
 	for _, ifname in ipairs(lan_ports) do
-		if assigned[ifname] and managed[ifname] then
+		if (assigned[ifname] or disabled[ifname]) and managed[ifname] then
 			dropped = true
 		else
 			keep[#keep + 1] = ifname
@@ -800,7 +850,8 @@ function M.dsa_apply(sw, cfg, st, uplink_ifname)
 	-- ...and takes back any managed socket this push no longer assigns.
 	for _, p in ipairs((cfg and cfg.net and cfg.net.ports) or {}) do
 		local ifname = p.ifname
-		if ifname and managed[ifname] and not assigned[ifname] then
+		if ifname and managed[ifname] and not assigned[ifname]
+			and not disabled[ifname] then
 			local present = false
 			for _, k in ipairs(keep) do if k == ifname then present = true end end
 			if not present then keep[#keep + 1] = ifname; dropped = true end
@@ -956,9 +1007,13 @@ function M.dsa_apply(sw, cfg, st, uplink_ifname)
 		end
 	end
 
-	if not changed then return false end
+	if not changed then
+		M.enforce_disabled_links(disabled, st)
+		return false
+	end
 	cursor:commit("network")
 	M._exec("/etc/init.d/network reload 2>/dev/null")
+	M.enforce_disabled_links(disabled, st)
 	-- After the commit, so tapped_sockets reads what was just written.
 	M.reconcile_mac_taps(cursor)
 	return true
@@ -1072,7 +1127,7 @@ end
 --            and no native socket. The uplink's tagged set is ignored
 --            (it already trunks every row), and a VID equal to the
 --            socket's native VID is dropped -- one membership, `u*`.
-function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid, tagged)
+function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid, tagged, disabled)
 	mgmt_vid = valid_vid(mgmt_vid) or 1
 	assigned = assigned or {}
 	local rows, order = {}, {}
@@ -1085,10 +1140,14 @@ function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid, ta
 	end
 	row(mgmt_vid)
 	for _, ifname in ipairs(sockets or {}) do
+		-- A disabled socket appears in NO row: with vlan_filtering on,
+		-- absence from the table is the ASIC-level shutdown.
+		if not (disabled or {})[ifname] or ifname == uplink then
 		local vid = valid_vid(assigned[ifname])
 		if ifname == uplink or not vid then vid = mgmt_vid end
 		local r = row(vid)
 		r.ports[#r.ports + 1] = ifname .. ":u*"
+		end
 	end
 	for vid in pairs(extra_vids or {}) do
 		local n = valid_vid(vid)
@@ -1097,7 +1156,7 @@ function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid, ta
 	-- Trunk memberships, in socket order so a row reads
 	-- "lan3:u* lan4:t wan:t": native sockets, tagged downlinks, uplink.
 	for _, ifname in ipairs(sockets or {}) do
-		if ifname ~= uplink then
+		if ifname ~= uplink and not (disabled or {})[ifname] then
 			local native = valid_vid(assigned[ifname]) or mgmt_vid
 			local vids = {}
 			for vid in pairs((tagged or {})[ifname] or {}) do
@@ -1157,7 +1216,8 @@ end
 -- not silently become a trunk.
 function M.bvlan_members(sw, cfg, uplink_ifname, extra_known)
 	local assigned, tagged = {}, {}
-	if not (sw and sw.enabled) then return assigned, tagged end
+	local disabled = M.disabled_sockets(sw, cfg, uplink_ifname)
+	if not (sw and sw.enabled) then return assigned, tagged, disabled end
 	local mgmt = valid_vid(cfg and cfg.net and cfg.net.lan_vlanid) or 1
 	local slot_vids, known = {}, {[mgmt] = true}
 	for vid, slot in pairs(sw.vlans or {}) do
@@ -1177,7 +1237,7 @@ function M.bvlan_members(sw, cfg, uplink_ifname, extra_known)
 		if p.ifname and p.idx and not p.uplink
 			and p.ifname ~= uplink_ifname then
 			local ifname = M.dsa_ifname(cfg, p.idx, uplink_ifname)
-			if ifname then
+			if ifname and not disabled[ifname] then
 				local entry = (sw.ports or {})[p.idx]
 				local natives, tags = {}, {}
 				for vid, mode in pairs((entry and entry.vlans) or {}) do
@@ -1238,7 +1298,7 @@ function M.bvlan_members(sw, cfg, uplink_ifname, extra_known)
 		assigned[ifname] = pp.native
 		if next(pp.tags) then tagged[ifname] = pp.tags end
 	end
-	return assigned, tagged
+	return assigned, tagged, disabled
 end
 
 -- {[ifname] = vid} read back from openUF's own bridge-vlan sections:
@@ -1338,8 +1398,8 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 		return false
 	end
 
-	local assigned, tagged = M.bvlan_members(sw, cfg, uplink_ifname,
-		wireless_vlans)
+	local assigned, tagged, disabled = M.bvlan_members(sw, cfg,
+		uplink_ifname, wireless_vlans)
 
 	-- Socket universe: the modelmap's sockets in modelmap order, then any
 	-- other plain member of the bridge (an operator's extra socket must
@@ -1379,7 +1439,7 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 		if n and n ~= mgmt_vid then extra[n] = true end
 	end
 	local desired = M.bridge_vlan_table(sockets, assigned, extra,
-		uplink_ifname, mgmt_vid, tagged)
+		uplink_ifname, mgmt_vid, tagged, disabled)
 
 	-- Reconcile against what is already written. Steady state must be a
 	-- no-op: every setparam re-carries switch.*, and a reload per inform
@@ -1440,7 +1500,12 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 		end
 	end)
 
-	if not changed then return false end
+	if not changed then
+		-- Table already right; link state may still be wrong after a
+		-- reboot (UCI persists, `ip link set down` does not).
+		M.enforce_disabled_links(disabled, st)
+		return false
+	end
 
 	-- Ledger first, only ever the pristine shape. Sections already
 	-- present with no ledger means a previous apply committed UCI and
@@ -1489,6 +1554,7 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 
 	cursor:commit("network")
 	M._exec("/etc/init.d/network reload 2>/dev/null")
+	M.enforce_disabled_links(disabled, st)
 	-- Overrides are gone; the nft tap has nothing left to watch.
 	M.reconcile_mac_taps(cursor)
 	return true
@@ -1878,6 +1944,8 @@ end
 -- sections' port strings back. cfg is needed only on the DSA path, which has
 -- to name the same bridge dsa_apply moved sockets out of.
 function M.restore(st, cfg)
+	-- Port-disable links come back up with everything else.
+	M.enforce_disabled_links({}, st)
 	local uci = get_uci()
 	local cursor = uci.cursor()
 	-- Bridge-vlan first: its cleanup restores the management shape the
