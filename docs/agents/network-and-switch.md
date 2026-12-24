@@ -35,15 +35,21 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   member and never evicts anyone else; `apply_config`'s `keep_vlans` keeps a wired-only
   VLAN's bridge alive. The ledger is `st.dsa_brlan_ports`, and a push with no `switch.*`
   keys counts as "off" only while a ledger exists.
-- **A moved DSA socket, and the tagged uplink sub-device, run with MAC learning OFF, and
-  that is not optional.** The VLAN bridge is software but the socket is a port on the same
-  ASIC as the uplink, and the ASIC has ONE address table: with learning on it files the
-  attached device against the socket and hardware-drops every VLAN-tagged reply to it,
-  while outbound stays perfect and every counter says the move worked (upstream: 4 DHCP
-  DISCOVERs out, nothing back; 2 ms OFFER with learning off). `dsa_apply` writes
+- **A moved DSA socket and the tagged uplink sub-device run with MAC learning OFF,
+  and that is not optional.** The
+  VLAN bridge is software but the socket is a port on the same ASIC as the uplink, and
+  the ASIC has ONE address table: with learning on it files the attached device against
+  the socket and hardware-drops every VLAN-tagged reply to it, while outbound stays
+  perfect and every counter says the move worked (upstream: 4 DHCP DISCOVERs out,
+  nothing back; 2 ms OFFER with learning off). `dsa_apply` writes
   `openuf_brport<vid>_<socket>` (`learning '0'`), `ensure_vlan_network` writes
   `openuf_brport<vid>` for `<uplink>.<vid>`; both are swept by `prune_vlan_networks` and
-  `dsa_restore`. The bill: that socket's hosts vanish from `bridge fdb`, the only
+  `dsa_restore`. ⚠️ Do NOT extend this to the physical uplink socket: on a Buffalo
+  WSR-3200AX4S (mt7531, 2026-12-22) learning off on `wan` fixed moved-socket unicast
+  briefly, then poisoned the main network within ~40 min (unknown-unicast flooding,
+  host misattribution, IoT devices dropping). That writer was removed; the mt7531
+  path is the opt-in bridge-vlan table (`bridge_vlan_ports`), verified 2026-12-23.
+  The moved socket's bill: that socket's hosts vanish from `bridge fdb`, the only
   wired-host source on DSA. `switchvlan.reconcile_mac_taps` pays it with an nft
   bridge-family tap (`table bridge openuf_learn`, sets `portmacs` and `portips`, 5-minute
   timeouts), read by `sysinfo.mac_table(ifname, bridge, allow_tap)` only when the FDB is
@@ -110,3 +116,12 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   management + Allow All, PROTOCOL-VALIDATION.md C4). So an Allow All/default port
   really trunks once this code runs -- segmentation is the controller's Block All
   setting, as on a real U6-IW. The bridge-move path still refuses tagged.
+  Under the opt-in, wireless VLANs also change shape: `ensure_vlan_network`
+  points `openuf_vlan<vid>` at `br-lan.<vid>` instead of building
+  `br-openuf<vid>`, so netifd's vlan hotplug puts the VAP/dynamic-VLAN netdev
+  in br-lan with that VID untagged/PVID and DSA assisted learning can replace
+  a roam-in station's stale ASIC entry (the collector clear cannot reach
+  `self` entries; static FDB adds are Invalid argument on mt7531, probed
+  2026-12-24). Gate-off keeps the soft bridge. Hardware verification pending:
+  hotplug PVID for VID≠mgmt, assisted-learning replacement at FT roam,
+  reverse-roam ARL scoping.

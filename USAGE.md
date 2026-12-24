@@ -681,17 +681,21 @@ the LAN to a guessed socket. Two more DSA differences:
 
   **openUF turns MAC learning off on every socket it moves**, with a `config device`
   section named `openuf_brport<vid>_<socket>`, and on the tagged uplink sub-device with
-  `openuf_brport<vid>`. This is not a tuning knob. `br-openuf<vid>` is a *software* bridge,
-  but the moved socket is still a real port on the same ASIC as the uplink, and that ASIC
-  has **one** address table: let it learn the attached device against the socket and a
-  reply arriving VLAN-tagged on the uplink port hits that entry, the switch resolves the
-  frame in hardware to a port that is no longer in the uplink's bridge, and drops it.
-  Outbound is perfect throughout, which is what makes it so hard to see. Upstream measured
-  this on an AX3000T (mt7530): learning on, four DHCP DISCOVERs leave, nothing comes back;
-  learning off, DISCOVER → OFFER → REQUEST → ACK in 2 ms. A live reassignment still
-  converges slowly — an entry the ASIC learned before the move cannot be deleted and ages
-  out on its own in ~140 s, so give a freshly moved port three minutes before suspecting
-  anything else.
+  `openuf_brport<vid>`. This is not a tuning knob. `br-openuf<vid>` is a
+  *software* bridge, but the moved socket is still a real port on the same ASIC as the
+  uplink, and that ASIC has **one** address table: let it learn the attached device
+  against the socket and a reply arriving VLAN-tagged on the uplink port hits that entry,
+  the switch resolves the frame in hardware to a port that is no longer in the uplink's
+  bridge, and drops it. Outbound is perfect throughout, which is what makes it so hard to
+  see. Upstream measured this on an AX3000T (mt7530): learning on, four DHCP DISCOVERs
+  leave, nothing comes back; learning off, DISCOVER → OFFER → REQUEST → ACK in 2 ms. The
+  ⚠️ On mt7531 (Buffalo WSR-3200AX4S, 2026-12-22) the bridge-move blackholes unicast
+  even with those overrides, and turning learning off on the physical uplink socket
+  only appears to fix it: within ~40 minutes unknown-unicast flooding poisoned the
+  main network (IoT devices dropping, hosts misattributed). Do not revive that
+  workaround. The mt7531 path is the opt-in bridge-vlan table
+  (`bridge_vlan_ports`), which programs the ASIC VLAN membership directly and was
+  verified on the same Buffalo on 2026-12-23.
 
   With learning off the socket's hosts vanish from `bridge fdb`, which on a DSA board is the
   only wired-host source — so openUF installs a bridge-family nftables tap
@@ -705,9 +709,10 @@ the LAN to a guessed socket. Two more DSA differences:
   equals the row's `vlan`, defaulting to 1). Both are rebuilt from UCI at startup, since
   nftables keeps nothing across a reboot.
 
-  ⚠️ All of the above is upstream's work, verified on a Xiaomi AX3000T against a UCG Ultra.
-  The JioRouter boards' mt7531 is the same driver family, but this tree has not exercised
-  per-port VLAN on them yet.
+  ⚠️ The bridge-move design is upstream's work, verified on a Xiaomi AX3000T against a
+  UCG Ultra. On mt7531 use `bridge_vlan_ports` instead (verified on a Buffalo
+  WSR-3200AX4S). The JioRouter boards' mt7531 is the same driver family but has
+  not itself been exercised yet.
 
 The modelmap sets:
 - `dev.openwrt_boards`      — the OpenWrt board names this profile is for, e.g.

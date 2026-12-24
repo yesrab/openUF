@@ -556,6 +556,98 @@ return {
 		end
 	},
 	{
+		name = "ucihelper: ensure_vlan_network bvlan shape puts the VAP on the bridge vlan device",
+		fn = function()
+			-- Under bridge_vlan_ports the dynamic-VLAN netdev must be a
+			-- foreign port of br-lan (assisted learning), so the network
+			-- interface names br-lan.<vid> directly: no br-openuf<vid>
+			-- soft bridge, no learning-off override.
+			with_ucihelper(function(db)
+				local c = ucihelper._uci.cursor()
+				c:set("network", "br_lan", "device")
+				c:set("network", "br_lan", "name", "br-lan")
+				c:set("network", "br_lan", "type", "bridge")
+				local name = ucihelper.ensure_vlan_network("br-lan", 88, true)
+				assert_eq(name, "openuf_vlan88", "same section name")
+				assert_eq(db.network.openuf_vlan88.device, "br-lan.88",
+					"interface on the bridge vlan device")
+				assert_eq(db.network.openuf_vlan88.proto, "none", "proto none")
+				assert_eq(db.network.openuf_brdev88, nil, "no soft bridge")
+				assert_eq(db.network.openuf_brport88, nil,
+					"no learning-off override")
+				-- Idempotent: second call changes nothing.
+				ucihelper._network_dirty = false
+				ucihelper.ensure_vlan_network("br-lan", 88, true)
+				assert_eq(ucihelper._network_dirty, false,
+					"steady state is a no-op")
+			end)
+		end
+	},
+	{
+		name = "ucihelper: ensure_vlan_network bvlan transition removes the soft bridge",
+		fn = function()
+			with_ucihelper(function(db)
+				local c = ucihelper._uci.cursor()
+				c:set("network", "br_lan", "device")
+				c:set("network", "br_lan", "name", "br-lan")
+				c:set("network", "br_lan", "type", "bridge")
+				ucihelper.ensure_vlan_network("br-lan", 88)
+				assert_true(db.network.openuf_brdev88 ~= nil,
+					"soft bridge exists before")
+				ucihelper.ensure_vlan_network("br-lan", 88, true)
+				assert_eq(db.network.openuf_vlan88.device, "br-lan.88",
+					"interface moved to bridge vlan device")
+				assert_eq(db.network.openuf_brdev88, nil,
+					"soft bridge section removed")
+				assert_eq(db.network.openuf_brport88, nil,
+					"learning override removed")
+				-- And back: gate off restores the soft-bridge shape.
+				ucihelper.ensure_vlan_network("br-lan", 88)
+				assert_eq(db.network.openuf_vlan88.device, "br-openuf88",
+					"gate-off shape restored")
+				assert_true(db.network.openuf_brdev88 ~= nil,
+					"soft bridge recreated")
+			end)
+		end
+	},
+	{
+		name = "ucihelper: apply_config uses bvlan topology only under the gate",
+		fn = function()
+			with_ucihelper(function(db)
+				local c = ucihelper._uci.cursor()
+				c:set("network", "br_lan", "device")
+				c:set("network", "br_lan", "name", "br-lan")
+				c:set("network", "br_lan", "type", "bridge")
+				local resp = {
+					radio_table = {},
+					vap_table = {{ssid = "iot", radio = "radio0",
+						security = "wpa2", x_passphrase = "hunter22",
+						vlan_enabled = true, vlan = 88}},
+				}
+				ucihelper.apply_config(resp, {net = {lan_cpueth = "br-lan"},
+					config = {bridge_vlan_ports = true}})
+				assert_eq(db.network.openuf_vlan88.device, "br-lan.88",
+					"gate on: bridge vlan device")
+				assert_eq(db.network.openuf_brdev88, nil, "gate on: no soft bridge")
+			end)
+			with_ucihelper(function(db)
+				local c = ucihelper._uci.cursor()
+				c:set("network", "br_lan", "device")
+				c:set("network", "br_lan", "name", "br-lan")
+				c:set("network", "br_lan", "type", "bridge")
+				local resp = {
+					radio_table = {},
+					vap_table = {{ssid = "iot", radio = "radio0",
+						security = "wpa2", x_passphrase = "hunter22",
+						vlan_enabled = true, vlan = 88}},
+				}
+				ucihelper.apply_config(resp, {net = {lan_cpueth = "br-lan"}})
+				assert_eq(db.network.openuf_vlan88.device, "br-openuf88",
+					"gate off: soft bridge unchanged")
+			end)
+		end
+	},
+	{
 		name = "ucihelper: apply_config tags a VAP from the vlan set on the vap itself",
 		fn = function()
 			-- The controller derives the VLAN from aaa.<n>.br.devname

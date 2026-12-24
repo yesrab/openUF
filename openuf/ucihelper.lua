@@ -1315,7 +1315,7 @@ end
 -- which is a specification, not decoration.
 --
 -- Returns the UCI network/interface section name.
-function M.ensure_vlan_network(cpueth, vlan_id)
+function M.ensure_vlan_network(cpueth, vlan_id, bvlan)
 	local uci = get_uci()
 	local cursor = uci.cursor()
 	local section_name = OPENUF_PREFIX .. "vlan" .. tostring(vlan_id)
@@ -1325,6 +1325,40 @@ function M.ensure_vlan_network(cpueth, vlan_id)
 	local port_section = OPENUF_PREFIX .. "brport" .. tostring(vlan_id)
 
 	local changed = false
+	if bvlan then
+		-- Bridge-vlan topology (switchvlan.bvlan_apply owns br-lan's
+		-- table): the VAP / dynamic-VLAN netdev must be a foreign port
+		-- of br-lan itself, or DSA assisted_learning_on_cpu_port never
+		-- sees the station and a roam-in keeps the stale ASIC entry on
+		-- the uplink (Buffalo, 2026-12-24; OpenWrt #11650). Naming an
+		-- interface whose device is <bridge>.<vid> is how netifd's vlan
+		-- hotplug enslaves it into the bridge with that VID untagged/
+		-- PVID -- the same mechanism that lands an untagged VAP in the
+		-- management VLAN via `lan` on br-lan.<mgmt_vid>. No soft
+		-- bridge, no learning-off override: IVL + assisted learning do
+		-- the work. cpueth must be the bridge for this shape; callers
+		-- gate on that.
+		if cursor:get("network", section_name, "device") ~= ifname then
+			cursor:set("network", section_name, "interface")
+			cursor:set("network", section_name, "device", ifname)
+			cursor:set("network", section_name, "proto", "none")
+			cursor:delete("network", section_name, "ifname")
+			cursor:delete("network", section_name, "type")
+			changed = true
+		end
+		-- Transition from the soft-bridge shape: its sections go in the
+		-- same commit, or netifd keeps br-lan.<vid> enslaved to
+		-- br-openuf<vid> and the hotplug never happens.
+		for _, sec in ipairs({br_section, port_section}) do
+			if cursor:get("network", sec, "name") ~= nil then
+				cursor:delete("network", sec)
+				changed = true
+			end
+		end
+		if changed then cursor:commit("network") end
+		M._network_dirty = M._network_dirty or changed
+		return section_name
+	end
 	if netifd_uses_device_sections(cursor) then
 		-- 21.02+: a named `config device` bridge, and the interface points at
 		-- it by name.
@@ -2260,6 +2294,13 @@ function M.apply_config(resp, cfg, opts)
 	local radio_table   = resp.radio_table   or {}
 	local vap_table     = resp.vap_table     or {}
 	local cpueth = cfg and cfg.net and cfg.net.lan_cpueth
+	-- Bridge-vlan topology for wireless VLANs, only under the same
+	-- opt-in that makes switchvlan generate br-lan's table, and only
+	-- when lan_cpueth names the bridge (the shape bvlan_apply
+	-- rewrites). A socket cpueth keeps the soft-bridge shape.
+	local bvlan = cfg and cfg.config
+		and cfg.config.bridge_vlan_ports == true
+		and type(cpueth) == "string" and cpueth:match("^br%-") ~= nil
 
 	-- "Minimum Data Rate" arrives per WLAN but OpenWrt's rate options are
 	-- per radio, so every VAP sharing a radio has to collapse to one setting.
@@ -2929,7 +2970,7 @@ function M.apply_config(resp, cfg, opts)
 			local vlan_networks = {}
 			if cpueth then
 				for _, vid in ipairs(M.vap_vlan_ids(vap)) do
-					vlan_networks[vid] = M.ensure_vlan_network(cpueth, vid)
+					vlan_networks[vid] = M.ensure_vlan_network(cpueth, vid, bvlan)
 					wanted_vlans[vid] = true
 				end
 			end
@@ -3044,7 +3085,7 @@ function M.apply_config(resp, cfg, opts)
 	for vid in pairs((opts and opts.keep_vlans) or {}) do
 		local n = tonumber(vid) or vid
 		if not wanted_vlans[n] and cpueth then
-			M.ensure_vlan_network(cpueth, n)
+			M.ensure_vlan_network(cpueth, n, bvlan)
 			wanted_vlans[n] = true
 		end
 	end
