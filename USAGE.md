@@ -1752,9 +1752,16 @@ features), and the MAC Address Filter owning the same file decides the route (ra
 `accept_mac_file=` with no filter; `macfile` with the mapped addresses taken out of `maclist`
 under an allow list; the raw line minus the denied addresses under a deny list). Refused outright
 on a WLAN with RADIUS MAC authentication. The file is written before anything points at it: a
-file hostapd cannot read fails the whole BSS. ⚠️ Upstream captured the keys with a placeholder
-MAC; no real client has been moved to a VLAN by MAC, and the validation lab cannot emit the keys
-at all (its site has no gateway).
+file hostapd cannot read fails the whole BSS. Verified with a real client on a Buffalo
+WSR-3200AX4S (2026-12-22): first association and roaming between genuine APs work, but roaming
+from a genuine AP back to openUF left the client on 169.254 for minutes — its address was still
+learned on this AP's uplink (in `br-lan`, from flooded frames while it was on the other AP), so
+unicast DHCP replies were forwarded back out the uplink instead of to the station on the
+dynamic-VLAN bridge. The collector's auth hook therefore deletes a listed station's bridge FDB
+entries as it authenticates (`ucihelper.mac_vlan_fdb_shell`), before its first data frame; that
+needs the hostapd event collector, so with both `rrm_enrichment` and connection tracking off the
+roam waits for FDB ageing as it did before. The validation lab still cannot emit the keys at all
+(its site has no gateway).
 
 **Auto-channel limits: the site's DFS switch and channel blacklist** (Settings → Radios) only
 matter while a radio is on **Auto**, and are sent only to a device claiming `wifi_caps2 0x10`,

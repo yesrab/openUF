@@ -845,6 +845,62 @@ function M.mac_vlan_path(section)
 	return MACVLAN_DIR .. "/macvlan-" .. section
 end
 
+-- Shell fragment for the hostapd event collector (rrmscan.collector_script's
+-- on_auth hook, which also fires on "assoc"): when a station named in an
+-- accept file authenticates, delete every bridge FDB entry for its address.
+-- The station's MAC is in the named shell variable, already shape-checked by
+-- the collector.
+--
+-- Why: a Virtual Network Override client that roams here from a genuine AP
+-- arrives with its address already learned on this AP's uplink, from flooded
+-- broadcast/multicast frames while it was over there. The dynamic-VLAN
+-- netdev (<vap>-<vid>) is a different bridge from br-lan, so the stale
+-- uplink entry is not displaced by the station's own frames learning on the
+-- VLAN bridge -- both entries coexist, and unicast DHCP replies are
+-- forwarded back out the uplink instead of to the station. The client sits
+-- on 169.254 until the stale entry ages out (minutes; verified on a
+-- Buffalo WSR-3200AX4S, 2026-12-22, where deleting the uplink entry by hand
+-- restored DHCP immediately). Per-port VLANs never hit this because
+-- switchvlan turns MAC learning off on the sockets it moves; the wireless
+-- path has no socket to turn learning off on, so it clears the entry at the
+-- one moment it is certainly stale: authentication, before the station is
+-- authorized and any data frame -- DHCP included -- can cross. An entry
+-- from a previous association on this same AP goes too; the station's first
+-- frame relearns it on the right bridge.
+--
+-- Only addresses an accept file names pay for this. Every non-permanent
+-- entry for the station goes, `master` and `self` alike, each deleted
+-- with its own vlan: live on the Buffalo 2026-12-24, a del without the
+-- vlan argument left the vlan-88 master entry standing, and the ASIC's
+-- `self` entries outlived the master deletion and kept misdirecting the
+-- DHCP reply for ~30 s until ageing. The one exception is the wireless
+-- interface the station just associated on (wl*/-apN), whose entry is
+-- current by construction. `permanent` is one of the AP's own addresses.
+-- The grep anchors on "<mac> " because the accept
+-- file's lines are "<mac> <vid>"; a station not listed costs one grep over
+-- a few small files and nothing else. No `bridge` binary (ip-bridge is a
+-- declared dependency, but a tarball install on a minimal image may lack
+-- it) means the pipeline finds nothing and the roam behaves as it did
+-- before this existed -- degraded, never broken.
+function M.mac_vlan_fdb_shell(var)
+	return "grep -qs \"^$" .. var .. " \" " .. MACVLAN_DIR .. "/macvlan-* 2>/dev/null"
+		.. " && bridge fdb show 2>/dev/null"
+		.. " | awk -v m=$" .. var .. " '$1 == m && !/permanent/ {"
+		.. " dev = \"\"; vid = 0; kind = \"\";"
+		.. " for (i = 2; i <= NF; i++) {"
+		.. " if ($i == \"dev\") dev = $(i + 1);"
+		.. " else if ($i == \"vlan\") vid = $(i + 1);"
+		.. " else if ($i == \"master\" || $i == \"self\") kind = $i }"
+		.. " if (dev == \"\" || kind == \"\") next;"
+		.. " if (dev ~ /^wl/ || dev ~ /-ap[0-9]/) next;"
+		.. " print dev, vid, kind }'"
+		.. " | while read -r d v k; do"
+		.. " if [ \"$v\" != 0 ]; then bridge fdb del $" .. var
+		.. " dev \"$d\" \"$k\" vlan \"$v\" 2>/dev/null;"
+		.. " else bridge fdb del $" .. var
+		.. " dev \"$d\" \"$k\" 2>/dev/null; fi; done"
+end
+
 -- Decide what (if anything) this VAP's accept file will hold, before the
 -- wifi-iface section exists. Returns nil when there is nothing to write, or
 --   {path =, entries = {{mac=, vid=}, ...}, mode = "raw" | "macfile"}

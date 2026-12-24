@@ -8239,8 +8239,23 @@ function M._rrm_tick(cfg, st)
 		-- only: the radar event comes off the control socket, so a DFS-only
 		-- site pays for the monitors and not for the subscriber.
 		if rrm_on or assoc_on then
+			-- The auth hook carries two fragments. Connection tracking's
+			-- set-evidence reset runs only while it is on. The MAC-VLAN
+			-- stale-FDB clear (ucihelper.mac_vlan_fdb_shell) runs whenever
+			-- the collector does: a Virtual Network Override client roaming
+			-- in from a genuine AP needs it whether or not the controller
+			-- asked for connection reports, and it costs one grep per
+			-- authentication. With both enrichment and connection tracking
+			-- off there is no collector and no clear -- the roam then waits
+			-- for FDB ageing, as it did before the clear existed.
+			local on_auth = M._ucihelper and M._ucihelper.mac_vlan_fdb_shell
+				and M._ucihelper.mac_vlan_fdb_shell("m") or nil
+			if assoc_on then
+				local forget = M._assoctrack.forget_shell("m")
+				on_auth = on_auth and (forget .. "; " .. on_auth) or forget
+			end
 			pcall(rrm.collector_ensure,
-				assoc_on and {on_auth = M._assoctrack.forget_shell("m"), fdb = true} or nil)
+				{on_auth = on_auth, fdb = assoc_on or nil})
 			-- A collector is wanted again, so whatever the latch below learned
 			-- about there not being one no longer holds.
 			M._collector_reaped = false

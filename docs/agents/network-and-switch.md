@@ -66,6 +66,17 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   before the port, port out before the guard, one atomic `nft -f` (not `util.nft_apply`,
   whose fallback deletes the table first). Never move that port into UCI: netifd would
   bring it up at boot, before any guard exists.
+- **A MAC-VLAN (Virtual Network Override) station roaming in from another AP carries a stale
+  FDB entry on the uplink, and nothing displaces it.** Its address was learned in `br-lan` from
+  flooded frames while it was on the genuine AP; here it learns again on the dynamic-VLAN bridge
+  (`br-openuf<vid>`), a different bridge, so both entries coexist and unicast DHCP replies follow
+  the stale one back out the uplink -- 169.254 until ageing (Buffalo WSR-3200AX4S, 2026-12-22;
+  deleting the uplink entry by hand restored DHCP at once). Per-port VLANs are immune because
+  learning is off on moved sockets; the wireless path instead clears a listed station's `master`
+  FDB entries at authentication, in the collector's auth hook (`ucihelper.mac_vlan_fdb_shell`,
+  composed in `inform._rrm_tick`). That makes the fix collector-dependent: enrichment and
+  connection tracking both off means no collector and no clear. The hook also fires on `assoc`,
+  because an FT roam may never emit `auth`.
 - **IGMP snooping is sysfs, never `/etc/config/network`** (`mcsnoop.lua`, `config.igmp_snooping`).
   `br-lan`'s `config device` belongs to the installer or the operator; the three values a U6 Pro
   sets are written to the running bridge and re-checked once a minute because netifd re-creating

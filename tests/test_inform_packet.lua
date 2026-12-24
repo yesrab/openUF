@@ -8212,6 +8212,12 @@ return {
 				teardown = function() calls[#calls + 1] = "teardown" end,
 			}, {__index = o_at})
 			inform._assoctrack = at
+			-- An earlier test left _ucihelper nil; the auth hook's MAC-VLAN
+			-- fragment comes from the real module, as on a device.
+			local o_uci = inform._ucihelper
+			inform._ucihelper = {
+				mac_vlan_fdb_shell = dofile("openuf/ucihelper.lua").mac_vlan_fdb_shell,
+			}
 			inform._rrmscan = {
 				collector_running = function() return true end,
 				collector_stop    = function() calls[#calls + 1] = "stop" end,
@@ -8233,12 +8239,15 @@ return {
 			local seq2 = table.concat(calls, ",")
 
 			inform._rrmscan, inform._assoctrack, inform._time = o_rrm, o_at, o_time
+			inform._ucihelper = o_uci
 			inform._rrm_collector_next = 0
 			inform._assoc_installed = false
 			assert_eq(seq, "table,collector", "table first, then the collector; no stop, no harvest")
 			assert_true(ensure_opts and type(ensure_opts.on_auth) == "string"
 				and ensure_opts.on_auth:find("destroy element", 1, true) ~= nil,
 				"the collector carries the auth hook")
+			assert_true(ensure_opts.on_auth:find("macvlan-", 1, true) ~= nil,
+				"and the MAC-VLAN stale-FDB clear beside it")
 			assert_eq(seq2, "stop,teardown", "neither consumer wants it: collector stopped, table removed")
 		end
 	},

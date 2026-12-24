@@ -6014,4 +6014,30 @@ Wiphy phy2
 			end)
 		end
 	},
+		-- A Virtual Network Override client roaming in from a genuine AP
+		-- keeps a stale FDB entry on this AP's uplink (learned from flooded
+		-- frames while it was over there), in br-lan, while its station
+		-- learns on the dynamic-VLAN bridge. Unicast DHCP replies follow
+		-- the stale entry back out the uplink: 169.254 until ageing. The
+		-- collector's auth hook clears the entries, but only for a station
+		-- an accept file actually names.
+	{
+		name = "ucihelper: the MAC-VLAN auth hook clears stale FDB entries for listed stations only",
+		fn = function()
+			local sh = ucihelper.mac_vlan_fdb_shell("m")
+			assert_true(sh:find('grep -qs "^$m " /etc/openuf/macvlan-*', 1, true) ~= nil,
+				"gated on the station being named in an accept file, anchored on '<mac> '")
+			assert_true(sh:find("bridge fdb show", 1, true) ~= nil, "reads the FDB")
+			assert_true(sh:find('kind = $i', 1, true) ~= nil,
+				"parses master/self per entry: the ASIC 'self' entries outlive a master-only clear (Buffalo 2026-12-24)")
+			assert_true(sh:find('vid = $(i + 1)', 1, true) ~= nil,
+				"parses each entry's vlan: a del without it leaves the vlan-88 master entry standing")
+			assert_true(sh:find('vlan "$v"', 1, true) ~= nil,
+				"deletes with the entry's own vlan")
+			assert_true(sh:find("!/permanent/", 1, true) ~= nil,
+				"the AP's own permanent addresses are never deleted")
+			assert_true(sh:find("/^wl/", 1, true) ~= nil,
+				"the wireless interface just associated on keeps its current entry")
+		end
+	},
 }
