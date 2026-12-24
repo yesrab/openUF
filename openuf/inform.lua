@@ -5163,9 +5163,33 @@ function M.handle_response(json_str, st, cfg)
 			local port_vlans = {}
 			if M._switchvlan and M._switchvlan.dsa_members
 				and not (cfg and cfg.vlan and cfg.vlan.ports) then
-				local ok_pv, m = pcall(M._switchvlan.dsa_members, sw, cfg, dsa_uplink_port())
-				if ok_pv then
-					for vid in pairs(m or {}) do port_vlans[vid] = true end
+				if M._switchvlan.bridge_vlan_enabled
+					and M._switchvlan.bridge_vlan_enabled(cfg)
+					and M._switchvlan.bvlan_members then
+					-- Bridge-vlan path: tagged trunk VIDs need their
+					-- L2 kept alive too, not just native assignments,
+					-- or the WiFi pass prunes br-openuf<vid> under a
+					-- trunk row that still names the VID.
+					local ok_pv, assigned, tagged = pcall(
+						M._switchvlan.bvlan_members, sw, cfg,
+						dsa_uplink_port(), M._wireless_vlans(vap_table))
+					if ok_pv then
+						local mgmt = (cfg and cfg.net
+							and cfg.net.lan_vlanid) or 1
+						for _, vid in pairs(assigned or {}) do
+							if vid ~= mgmt then port_vlans[vid] = true end
+						end
+						for _, set in pairs(tagged or {}) do
+							for vid in pairs(set) do
+								port_vlans[vid] = true
+							end
+						end
+					end
+				else
+					local ok_pv, m = pcall(M._switchvlan.dsa_members, sw, cfg, dsa_uplink_port())
+					if ok_pv then
+						for vid in pairs(m or {}) do port_vlans[vid] = true end
+					end
 				end
 			end
 

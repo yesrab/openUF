@@ -92,4 +92,10 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   `host.vlan` comes from `switchvlan.bridge_vlan_sockets` (no `br-openuf<vid>` name to
   read). `ensure_vlan_network`'s `br-lan.<vid>` + learning-off override stays as-is
   under IVL. Ledger `st.bvlan_backup`; disabling the opt-in or `restore()` removes the
-  table and restores management shape in one commit.
+  table and restores management shape in one commit. Tagged downlinks work on
+  this path only: `bvlan_members` honours the whole matrix (Block All = exclude,
+  Custom = tagged list, Allow All = tagged on every slot VID, expanded to every
+  VID in the push incl. wireless/VNO; a port with no override defaults to native
+  management + Allow All, PROTOCOL-VALIDATION.md C4). So an Allow All/default port
+  really trunks once this code runs -- segmentation is the controller's Block All
+  setting, as on a real U6-IW. The bridge-move path still refuses tagged.

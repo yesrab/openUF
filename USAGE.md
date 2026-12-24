@@ -1472,7 +1472,8 @@ or the device is stranded — and because an 8021q device on a bridge *port* cla
 frames before the bridge ever sees them, so a `bridge-vlan` declaring the same VID would
 receive nothing while looking correct in UCI.
 
-Scope on DSA: **Native VLAN only.** A bridge gives a port exactly one untagged home, which
+Scope on DSA bridge-move: **Native VLAN only** (the `bridge_vlan_ports` path below
+also honours tagged trunk membership -- Block All / Custom / Allow All). A bridge gives a port exactly one untagged home, which
 is what a Native VLAN is. A port given nothing but *tagged* VLANs is refused with a log line
 rather than half-applied (the controller's default "Tagged VLAN Management: Allow All" marks
 every non-native VLAN tagged — a default, not a request, and not warned about). The socket

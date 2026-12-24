@@ -1014,6 +1014,22 @@ end
 --     removes them (without a reload) in the same maintenance window
 --     that enables this; the first push then regenerates the table.
 --
+-- Tagged downlinks (trunk ports) are the same table with more rows per
+-- socket: native `u*` in exactly one row, `t` in each tagged row. The
+-- controller encodes the three Tagged VLAN Management modes in the
+-- per-port matrix itself (PROTOCOL-VALIDATION.md C1-C4): Block All is
+-- `exclude` on every non-native VID, Custom is `tagged` on the listed
+-- VIDs and `exclude` on the rest, Allow All is `tagged` on every VID
+-- in the push's `switch.vlan.<slot>` table -- and a port with no
+-- override at all defaults to native management + Allow All. That is
+-- also what a real U6-IW programs: mcad hands the per-port
+-- native/tagged matrix to SSDK, which writes member bitmap + egress
+-- tagging into the ASIC (u6iw-firmware-notes.md). Here the matrix
+-- becomes bridge-vlan rows instead. Consequence worth stating: with
+-- this code, an Allow All port really trunks -- including default
+-- ports nobody touched -- so segmentation is now the controller's
+-- Block All / Custom settings, exactly as on genuine hardware.
+--
 -- Ownership: sections `openuf_bvlan<vid>`, the br-lan device's
 -- `vlan_filtering` option, and the management interface's `device`
 -- option. The ledger (st.bvlan_backup) snapshots the last two before the
@@ -1051,7 +1067,12 @@ end
 --            strand the device if one slips through.
 -- mgmt_vid:  the management/native VLAN, generated from the modelmap
 --            constant, never from controller input.
-function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid)
+-- tagged:    optional {[ifname] = {[vid] = true}} trunk memberships.
+--            A VID tagged on some socket gets a row even with no SSID
+--            and no native socket. The uplink's tagged set is ignored
+--            (it already trunks every row), and a VID equal to the
+--            socket's native VID is dropped -- one membership, `u*`.
+function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid, tagged)
 	mgmt_vid = valid_vid(mgmt_vid) or 1
 	assigned = assigned or {}
 	local rows, order = {}, {}
@@ -1073,6 +1094,23 @@ function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid)
 		local n = valid_vid(vid)
 		if n and n ~= mgmt_vid then row(n) end
 	end
+	-- Trunk memberships, in socket order so a row reads
+	-- "lan3:u* lan4:t wan:t": native sockets, tagged downlinks, uplink.
+	for _, ifname in ipairs(sockets or {}) do
+		if ifname ~= uplink then
+			local native = valid_vid(assigned[ifname]) or mgmt_vid
+			local vids = {}
+			for vid in pairs((tagged or {})[ifname] or {}) do
+				local n = valid_vid(vid)
+				if n and n ~= native then vids[#vids + 1] = n end
+			end
+			table.sort(vids)
+			for _, n in ipairs(vids) do
+				local r = row(n)
+				r.ports[#r.ports + 1] = ifname .. ":t"
+			end
+		end
+	end
 	-- The uplink trunks every non-management VID, tagged. Appended after
 	-- the native sockets so a row reads "lan3:u* wan:t" -- the shape the
 	-- Buffalo soak ran.
@@ -1088,8 +1126,125 @@ function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid)
 	return out
 end
 
+
+-- Controller intent for the bridge-vlan path: {[ifname] = native_vid}
+-- plus {[ifname] = {[vid] = true}} tagged trunk memberships.
+--
+-- Unlike dsa_members (bridge-move, native only, tagged refused), this
+-- honours the whole matrix, because the ASIC table can express it:
+--   Block All -- every non-native VID is `exclude`: native only.
+--   Custom    -- `tagged` on the listed VIDs, `exclude` on the rest.
+--   Allow All -- `tagged` on every VID in the push's slot table
+--                (sw.vlans, the site's networks). A port with no
+--                override entry at all is the same thing with native
+--                = management (PROTOCOL-VALIDATION.md C4: absence
+--                means default, all others tagged).
+-- Allow All is inferred, not labelled on the wire: a port tagging
+-- every slot VID is expanded to every VID this push knows about --
+-- slots, wireless/VNO VIDs (extra_known), other ports' native/tagged
+-- VIDs, management -- minus its own native. A Custom list naming
+-- every slot VID is indistinguishable and gets the same expansion,
+-- which is the same membership the controller UI would show. A VLAN
+-- that appears nowhere in the push cannot be declared: the table can
+-- only name VIDs the device has been told about, so a network created
+-- later joins Allow All on the push that first carries it.
+--
+-- Refusals match dsa_members: the uplink is never assigned, and an
+-- unknown uplink refuses every port (bvlan_apply holds the table
+-- before calling this; inform's keep_vlans set just comes back
+-- empty). Sockets not in the modelmap get no intent here and stay
+-- native management in the table -- an operator's extra socket must
+-- not silently become a trunk.
+function M.bvlan_members(sw, cfg, uplink_ifname, extra_known)
+	local assigned, tagged = {}, {}
+	if not (sw and sw.enabled) then return assigned, tagged end
+	local mgmt = valid_vid(cfg and cfg.net and cfg.net.lan_vlanid) or 1
+	local slot_vids, known = {}, {[mgmt] = true}
+	for vid, slot in pairs(sw.vlans or {}) do
+		local n = valid_vid(vid)
+		if n and not (type(slot) == "table" and slot.enabled == false) then
+			slot_vids[n] = true
+			known[n] = true
+		end
+	end
+	for _, vid in ipairs(extra_known or {}) do
+		local n = valid_vid(vid)
+		if n then known[n] = true end
+	end
+	-- First pass: explicit matrix, per modelmap downlink socket.
+	local per_port = {}
+	for _, p in ipairs((cfg and cfg.net and cfg.net.ports) or {}) do
+		if p.ifname and p.idx and not p.uplink
+			and p.ifname ~= uplink_ifname then
+			local ifname = M.dsa_ifname(cfg, p.idx, uplink_ifname)
+			if ifname then
+				local entry = (sw.ports or {})[p.idx]
+				local natives, tags = {}, {}
+				for vid, mode in pairs((entry and entry.vlans) or {}) do
+					local n = valid_vid(vid)
+					if n and mode == "untagged" then
+						natives[#natives + 1] = n
+					elseif n and mode == "tagged" then
+						tags[n] = true
+					end
+				end
+				table.sort(natives)
+				local native
+				if #natives == 1 then
+					native = natives[1]
+				elseif #natives > 1 then
+					-- One socket, one PVID. The matrix should never
+					-- say otherwise; refuse the assignment rather
+					-- than pick a winner by hash order.
+					io.stderr:write(("switchvlan: port %s has %d untagged "
+						.. "VLANs (%s) -- native assignment refused, "
+						.. "management native, no tagged\n")
+						:format(ifname, #natives,
+							table.concat(natives, ", ")))
+					native, tags = mgmt, {}
+				else
+					native = valid_vid(entry and entry.pvid) or mgmt
+				end
+				tags[native] = nil
+				per_port[ifname] = {native = native, tags = tags,
+					entry = entry}
+				known[native] = true
+				for n in pairs(tags) do known[n] = true end
+			end
+		end
+	end
+	-- Second pass: Allow All expansion.
+	for ifname, pp in pairs(per_port) do
+		local allow_all = false
+		if next(slot_vids) then
+			if not pp.entry then
+				allow_all = true
+			else
+				allow_all = true
+				for n in pairs(slot_vids) do
+					if n ~= pp.native
+						and (pp.entry.vlans or {})[n] ~= "tagged" then
+						allow_all = false
+						break
+					end
+				end
+			end
+		end
+		if allow_all then
+			for n in pairs(known) do
+				if n ~= pp.native then pp.tags[n] = true end
+			end
+		end
+		assigned[ifname] = pp.native
+		if next(pp.tags) then tagged[ifname] = pp.tags end
+	end
+	return assigned, tagged
+end
+
 -- {[ifname] = vid} read back from openUF's own bridge-vlan sections:
--- which native VLAN each socket currently carries. inform.lua's
+-- which native VLAN each socket currently carries (the `u*` row; a
+-- trunk socket's tagged rows are not host attribution -- an untagged
+-- host on it is in its native VLAN). inform.lua's
 -- port_table uses this to label wired hosts (host.vlan) -- a socket that
 -- never left br-lan has no br-openuf<vid> name to read the VLAN off, and
 -- without the label the controller files its hosts under the management
@@ -1183,13 +1338,8 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 		return false
 	end
 
-	local members = M.dsa_members(sw, cfg, uplink_ifname)
-	local assigned = {}
-	for vid, list in pairs(members) do
-		if valid_vid(vid) and vid ~= mgmt_vid then
-			for _, ifname in ipairs(list) do assigned[ifname] = vid end
-		end
-	end
+	local assigned, tagged = M.bvlan_members(sw, cfg, uplink_ifname,
+		wireless_vlans)
 
 	-- Socket universe: the modelmap's sockets in modelmap order, then any
 	-- other plain member of the bridge (an operator's extra socket must
@@ -1229,7 +1379,7 @@ function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
 		if n and n ~= mgmt_vid then extra[n] = true end
 	end
 	local desired = M.bridge_vlan_table(sockets, assigned, extra,
-		uplink_ifname, mgmt_vid)
+		uplink_ifname, mgmt_vid, tagged)
 
 	-- Reconcile against what is already written. Steady state must be a
 	-- no-op: every setparam re-carries switch.*, and a reload per inform

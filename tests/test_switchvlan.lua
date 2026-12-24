@@ -1749,6 +1749,183 @@ return {
 		end
 	},
 	{
+		name = "switchvlan/bvlan: Custom tagged list makes lan4 a trunk, Block All ports stay native-only",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				local sw = {enabled = true,
+					vlans = {[1] = {mode = "untagged", enabled = true},
+						[10] = {mode = "tagged", enabled = true},
+						[88] = {mode = "tagged", enabled = true}},
+					ports = {
+						[1] = {pvid = 1, vlans = {[1] = "untagged",
+							[10] = "exclude", [88] = "exclude"}},
+						[2] = {pvid = 1, vlans = {[1] = "untagged",
+							[10] = "exclude", [88] = "exclude"}},
+						[3] = {pvid = 10, vlans = {[1] = "exclude",
+							[10] = "untagged", [88] = "exclude"}},
+						-- Custom: native 88, tagged 1 and 10.
+						[4] = {pvid = 88, vlans = {[1] = "tagged",
+							[10] = "tagged", [88] = "untagged"}},
+					}}
+				assert_true(switchvlan.apply(sw, BUFFALO_CFG, st, {10}, nil, "wan"),
+					"trunk apply reports a change")
+				assert_eq(joined(u, "openuf_bvlan1"),
+					"lan1:u*,lan2:u*,wan:u*,lan4:t",
+					"management VID tagged on the trunk socket")
+				assert_eq(joined(u, "openuf_bvlan10"),
+					"lan3:u*,lan4:t,wan:t", "IoT native + trunk + uplink")
+				assert_eq(joined(u, "openuf_bvlan88"),
+					"lan4:u*,wan:t", "native 88 unchanged")
+				assert_false(switchvlan.apply(sw, BUFFALO_CFG, st, {10}, nil, "wan"),
+					"steady-state trunk push is a no-op")
+				-- Host attribution on a trunk socket is its native VID.
+				local m = switchvlan.bridge_vlan_sockets(u.cursor)
+				assert_eq(m.lan4, 88, "trunk host labelled native 88")
+				assert_eq(m.lan3, 10, "lan3 still IoT")
+			end)
+		end
+	},
+	{
+		name = "switchvlan/bvlan: Allow All expands to every VID in the push, incl. wireless-only",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				-- Slots carry 1/10/88; VLAN 30 exists only as a
+				-- wireless/VNO VID. lan4 tags every slot VID (Allow
+				-- All on the wire), the rest are Block All.
+				local sw = {enabled = true,
+					vlans = {[1] = {mode = "untagged", enabled = true},
+						[10] = {mode = "tagged", enabled = true},
+						[88] = {mode = "tagged", enabled = true}},
+					ports = {
+						[1] = {pvid = 1, vlans = {[1] = "untagged",
+							[10] = "exclude", [88] = "exclude"}},
+						[2] = {pvid = 1, vlans = {[1] = "untagged",
+							[10] = "exclude", [88] = "exclude"}},
+						[3] = {pvid = 10, vlans = {[1] = "exclude",
+							[10] = "untagged", [88] = "exclude"}},
+						[4] = {pvid = 88, vlans = {[1] = "tagged",
+							[10] = "tagged", [88] = "untagged"}},
+					}}
+				assert_true(switchvlan.apply(sw, BUFFALO_CFG, st,
+					{10, 30}, nil, "wan"), "allow-all apply")
+				assert_eq(joined(u, "openuf_bvlan30"), "lan4:t,wan:t",
+					"wireless-only VID tagged on the Allow All socket")
+				assert_eq(joined(u, "openuf_bvlan1"),
+					"lan1:u*,lan2:u*,wan:u*,lan4:t", "management tagged")
+				assert_eq(joined(u, "openuf_bvlan10"),
+					"lan3:u*,lan4:t,wan:t", "IoT tagged")
+			end)
+		end
+	},
+	{
+		name = "switchvlan/bvlan: a port with no override defaults to native management + Allow All",
+		fn = function()
+			-- PROTOCOL-VALIDATION.md C4: absence means default --
+			-- untagged on management, all other slot VIDs tagged.
+			local assigned, tagged = switchvlan.bvlan_members(
+				{enabled = true,
+					vlans = {[1] = {enabled = true}, [10] = {enabled = true},
+						[88] = {enabled = true}},
+					ports = {[4] = {pvid = 88, vlans = {
+						[1] = "exclude", [10] = "exclude",
+						[88] = "untagged"}}}},
+				BUFFALO_CFG, "wan", {10})
+			assert_eq(assigned.lan1, 1, "default port native management")
+			assert_true(tagged.lan1[10] and tagged.lan1[88],
+				"default port trunks the slot VIDs")
+			assert_nil(tagged.lan4, "Block All port has no tagged set")
+			assert_eq(assigned.lan4, 88, "Block All native kept")
+		end
+	},
+	{
+		name = "switchvlan/bvlan: Allow All -> Block All shrinks, Block All -> Custom grows",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				local function push(lan4_vlans)
+					return {enabled = true,
+						vlans = {[1] = {enabled = true},
+							[10] = {enabled = true}, [88] = {enabled = true}},
+						ports = {
+							[1] = {pvid = 1, vlans = {[1] = "untagged",
+								[10] = "exclude", [88] = "exclude"}},
+							[2] = {pvid = 1, vlans = {[1] = "untagged",
+								[10] = "exclude", [88] = "exclude"}},
+							[3] = {pvid = 10, vlans = {[1] = "exclude",
+								[10] = "untagged", [88] = "exclude"}},
+							[4] = {pvid = 88, vlans = lan4_vlans},
+						}}
+				end
+				switchvlan.apply(push({[1] = "tagged", [10] = "tagged",
+					[88] = "untagged"}), BUFFALO_CFG, st, {10}, nil, "wan")
+				assert_eq(joined(u, "openuf_bvlan10"), "lan3:u*,lan4:t,wan:t",
+					"Allow All trunk present")
+				assert_true(switchvlan.apply(push({[1] = "exclude",
+					[10] = "exclude", [88] = "untagged"}),
+					BUFFALO_CFG, st, {10}, nil, "wan"), "Block All is a change")
+				assert_eq(joined(u, "openuf_bvlan1"), "lan1:u*,lan2:u*,wan:u*",
+					"trunk shrunk out of the management row")
+				assert_eq(joined(u, "openuf_bvlan10"), "lan3:u*,wan:t",
+					"trunk shrunk out of the IoT row")
+				assert_eq(joined(u, "openuf_bvlan88"), "lan4:u*,wan:t",
+					"native-only shape restored")
+				assert_true(switchvlan.apply(push({[1] = "exclude",
+					[10] = "tagged", [88] = "untagged"}),
+					BUFFALO_CFG, st, {10}, nil, "wan"), "Custom is a change")
+				assert_eq(joined(u, "openuf_bvlan10"), "lan3:u*,lan4:t,wan:t",
+					"Custom tagged 10 only")
+				assert_eq(joined(u, "openuf_bvlan1"), "lan1:u*,lan2:u*,wan:u*",
+					"management stays excluded under Custom")
+			end)
+		end
+	},
+	{
+		name = "switchvlan/bvlan: tagged VID with no SSID gets a row; native in tagged set deduped",
+		fn = function()
+			local rows = switchvlan.bridge_vlan_table(
+				{"lan1", "lan4", "wan"}, {lan4 = 88}, {}, "wan", 1,
+				{lan4 = {[88] = true, [44] = true, [1] = true}})
+			assert_eq(#rows, 3, "management, 44 and 88 rows")
+			assert_eq(table.concat(rows[1].ports, ","),
+				"lan1:u*,wan:u*,lan4:t", "management tagged on lan4")
+			assert_eq(rows[2].vid, 44, "SSID-less tagged VID declared")
+			assert_eq(table.concat(rows[2].ports, ","), "lan4:t,wan:t",
+				"trunk + uplink only")
+			assert_eq(table.concat(rows[3].ports, ","), "lan4:u*,wan:t",
+				"native VID not duplicated as tagged")
+		end
+	},
+	{
+		name = "switchvlan/bvlan: gate off keeps refusing tagged (bridge-move unchanged)",
+		fn = function()
+			with_capture(function(cmds)
+				local u = buffalo_board()
+				switchvlan._uci = u.mock
+				local st = {}
+				local sw = {enabled = true,
+					vlans = {[1] = {enabled = true}, [10] = {enabled = true},
+						[88] = {enabled = true}},
+					ports = {[4] = {pvid = 88, vlans = {
+						[1] = "tagged", [10] = "tagged",
+						[88] = "untagged"}}}}
+				assert_true(switchvlan.apply(sw, buffalo_cfg(false), st,
+					{10}, nil, "wan"), "bridge-move applies native only")
+				assert_nil(u.db.network.openuf_bvlan88,
+					"no bridge-vlan table with the gate off")
+				assert_eq(joined(u, "brlan"), "lan1,lan2,lan3,wan",
+					"lan4 moved out by the old path, tagged ignored")
+			end)
+		end
+	},
+	{
 		name = "switchvlan/bvlan: gate defaults off and detect_backend sees the table as DSA",
 		fn = function()
 			assert_false(switchvlan.bridge_vlan_enabled({}), "no config, off")
