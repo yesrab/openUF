@@ -1,6 +1,6 @@
 # openUF
 
-[![Tests](https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml/badge.svg)](https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml)
+[![Tests](https://github.com/yesrab/openUF/actions/workflows/test.yml/badge.svg)](https://github.com/yesrab/openUF/actions/workflows/test.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Lua 5.1+](https://img.shields.io/badge/Lua-5.1%2B-blue.svg)](https://www.lua.org/)
 
@@ -104,7 +104,7 @@ Most rows below marked ✅ were verified by driving the real controller UI again
 | Client block / unblock | ✅ Working — enforced via nftables, persists across restarts |
 | Live client statistics (the client panel's dBm graph) | ⚠️ Implemented 2026-11-03: the inform reports `inform_min_interval: 1`, which the Network app requires of the uplink AP before it draws the graph, and the heartbeat follows the controller down to 1 s while a device or client panel is open on this AP. Confirmed on AP1 2026-11-03: the graph appeared once the AP reported the field. The per-band Rx/Tx Rate cards on a Wi-Fi 7 client are MLO-only and not a gap; "AP/Client Signal Balance" is derived by the controller from `tx_rate`/`rx_rate` |
 | IP Settings (DHCP / static) | ✅ Working — reconfigures the device's own management interface, including the DNS servers (`resolv.nameserver.<k>.ip` → `/etc/resolv.conf`, in the controller's primary/secondary order). DNS is applied on the static path only; on DHCP the lease supplies it. The address is written to UCI (`network.<lan_name>`, then a netifd reload), so it sits on the L3 device (`br-lan`, not a bridge port) and survives a reboot. Without libuci or that interface it falls back to `ip addr` on the bridge `lan_cpueth` belongs to (or on `lan_cpueth` itself), re-applied from `state.json` at every start. After an address change, if the controller is not reached in 3 informs and 90 s, the old address is put back (`ip_rollback` in `state.json`; a reboot inside the window still rolls back). Read against a genuine AP's firmware 2026-11-03: the bytes are the same; the firmware stops its DHCP client and persists to flash, openUF has netifd do both through UCI (PROTOCOL-VALIDATION.md, IP settings) |
-| Per-port VLAN assignment | ⚠️ Wire format fully mapped live (`switch.*`: device-level gate, per-VLAN table, per-port `pvid` plus a tagged/untagged/`exclude` matrix joined on `port_table[].port_idx`); requires reporting the `hasOWRTSwitch` capability bit and ticking **Port VLAN** on the device. Applied two ways. On **swconfig** boards, as `switch_vlan` sections: requires a `dev.conf.vlan` port map plus a `swport` on the port, never touches the socket the uplink cable is in (detected at runtime, and refused outright when it cannot be determined), and is reversible — unticking the device-level **Port VLAN** box tears openUF's sections down and restores the stock port strings; the generated UCI is unit-tested, but that it programs a real switch ASIC is **not verified**. On **DSA** boards (adopted from upstream, verified there on an AX3000T against a UCG Ultra) there is no switch table to write and `bridge-vlan` is deliberately not used: the assigned socket is moved out of `br-lan` and into that VLAN's `br-openuf<id>` bridge — the same L2 a tagged SSID on the same VLAN already uses. `br-lan` keeps the uplink and the management address and nothing runs with `vlan_filtering`, so a wrong answer cannot strand the AP. The moved socket gets MAC learning switched **off** (`openuf_brport<vid>_<socket>`): the ASIC has one address table shared with the uplink, and with learning on it hardware-drops every VLAN-tagged reply to the socket while outbound stays perfect — measured upstream as four DHCP DISCOVERs out and nothing back, versus a 2 ms OFFER with learning off. The hosts behind that socket, which learning off takes out of `bridge fdb`, come from an nftables tap (`bridge openuf_learn`) instead. Native VLAN only on that path; a tagged-only port is refused out loud. **On MT7531 DSA boards this fork instead generates the whole `bridge-vlan` table** (`bridge_vlan_ports`, setup.sh enables it by default when an MT7531 is detected): the ASIC holds native + tagged membership (Block All / Custom / Allow All trunk downlinks), learning stays on, and wireless VLANs join `br-lan` so DSA assisted learning keeps the FDB correct across Virtual Network Override roams. Hardware-verified on a Buffalo WSR-3200AX4S 2026-12-23/24 (per-port VLAN, tagged trunk, VNO FT roaming to/from genuine UniFi APs); the JioRouter MT7531 boards carry the same profile flag but are not yet exercised here |
+| Per-port VLAN assignment | ⚠️ Wire format fully mapped live (`switch.*`: device-level gate, per-VLAN table, per-port `pvid` plus a tagged/untagged/`exclude` matrix joined on `port_table[].port_idx`); requires reporting the `hasOWRTSwitch` capability bit and ticking **Port VLAN** on the device. Applied two ways. On **swconfig** boards, as `switch_vlan` sections: requires a `dev.conf.vlan` port map plus a `swport` on the port, never touches the socket the uplink cable is in (detected at runtime, and refused outright when it cannot be determined), and is reversible — unticking the device-level **Port VLAN** box tears openUF's sections down and restores the stock port strings; the generated UCI is unit-tested, but that it programs a real switch ASIC is **not verified**. On **DSA** boards (adopted from upstream, verified there on an AX3000T against a UCG Ultra) there is no switch table to write and `bridge-vlan` is deliberately not used: the assigned socket is moved out of `br-lan` and into that VLAN's `br-openuf<id>` bridge — the same L2 a tagged SSID on the same VLAN already uses. `br-lan` keeps the uplink and the management address and nothing runs with `vlan_filtering`, so a wrong answer cannot strand the AP. The moved socket gets MAC learning switched **off** (`openuf_brport<vid>_<socket>`): the ASIC has one address table shared with the uplink, and with learning on it hardware-drops every VLAN-tagged reply to the socket while outbound stays perfect — measured upstream as four DHCP DISCOVERs out and nothing back, versus a 2 ms OFFER with learning off. The hosts behind that socket, which learning off takes out of `bridge fdb`, come from an nftables tap (`bridge openuf_learn`) instead. Native VLAN only on that path; a tagged-only port is refused out loud. **On MT7531 DSA boards openUF instead generates the whole `bridge-vlan` table** (`bridge_vlan_ports`, setup.sh enables it by default when an MT7531 is detected): the ASIC holds native + tagged membership (Block All / Custom / Allow All trunk downlinks), learning stays on, and wireless VLANs join `br-lan` so DSA assisted learning keeps the FDB correct across Virtual Network Override roams. Hardware-verified on a Buffalo WSR-3200AX4S 2026-12-23/24 (per-port VLAN, tagged trunk, VNO FT roaming to/from genuine UniFi APs); the JioRouter MT7531 boards carry the same profile flag but are not yet exercised here |
 | Set Replacement Device / Load Configuration | ✅ Working — both are controller-side clones; no device-side protocol involved |
 | Controller-scheduled nightly neighbour scan (`cron.*` → `syswrapper.sh 11k-scan`) | ✅ Wire protocol confirmed live 2026-09-15 (AP2). Every full push carries a cron job, `0 4 * * * syswrapper.sh 11k-scan`, that the controller expects the AP's own cron to run — the "automated RRM scans" of Channel AI. openUF writes the pushed jobs into a marked block in `/etc/crontabs/root` (only commands this build provides are installed, everything else is logged) and adds the `11k-scan` verb, which asks the running daemon to sweep every radio on its next heartbeat and report the result. Needs a correct clock, which is what the next row is for |
 | Nightly DFS channel reset (`cron.*` → `syswrapper.sh dfs-reset`) | ⚠️ Adopted from upstream 2026-11-02: the controller pushes `0 2 * * * syswrapper.sh dfs-reset` for a 5 GHz radio pinned to a DFS channel, and openUF answers it as the firmware's `dfs_reset` does (compare live and configured channel, wait out the non-occupancy list, CSA back through `hostapd_cli chan_switch`). Their decision path ran on both of their APs; **no live radar hit, so the switch has not fired in anger** |
@@ -228,8 +228,7 @@ USB extroot or a custom build with the crypto baked into squashfs.  Known-workin
   controller's radio settings (channel, width, power) and Locate itself. VLAN-tagged SSIDs
   build on `lan1`, so they assume the uplink cable is in `lan1`. ⚠️ Not run from this lab
 - **JioRouter AX6000 JIDU6101** (MT7986A / mediatek-filogic, dual-band 802.11ax) — use
-  `modelmap/jiorouter-ax6000-jidu6101.lua`. **Confirmed on the hardware**: one of upstream
-  yesrab's two lab access points, adopted and in daily use since September 2026 (the
+  `modelmap/jiorouter-ax6000-jidu6101.lua`. **Confirmed on the hardware**: one of the project's two lab access points, adopted and in daily use since September 2026 (the
   profile was first written from the board's OpenWrt DTS and `board.d` entry). The first
   **DSA** board here rather than swconfig, which changes how ports are reported — see below. 140 MB of SPI-NAND, so space is a non-issue.
   Carries a `dev.conf.radio` policy: its 5 GHz radio cannot be handed the controller's
@@ -242,7 +241,7 @@ USB extroot or a custom build with the crypto baked into squashfs.  Known-workin
   **One profile for all five**: OpenWrt builds a single image from one DTS, so every
   variant reports the same board name and differs only in where `board.d` reads the label
   MAC from in the MFG partition — resolved at first boot, before openUF starts.
-  **Confirmed on the hardware**: upstream yesrab's other lab access point is a JIDU6J01,
+  **Confirmed on the hardware**: the project's other lab access point is a JIDU6J01,
   adopted and in daily use since October 2026. Derived from the OpenWrt DTS plus the
   JIDU6101 profile, which is the same SoC and the same MT7976 radios, and inherits that
   board’s measured `dev.conf.radio` policy
@@ -256,7 +255,7 @@ USB extroot or a custom build with the crypto baked into squashfs.  Known-workin
 - **Buffalo WSR-3200AX4S** (MT7622B + MT7915 / mediatek-mt7622, dual-band 802.11ax
   4x4, five GbE sockets on an MT7531 DSA switch) — use
   `modelmap/buffalo-wsr-3200ax4s.lua`; setup.sh auto-detects the board and enables
-  `bridge_vlan_ports`. **Confirmed on the hardware in this fork** (OpenWrt 25.12.7,
+  `bridge_vlan_ports`. **Confirmed on the hardware** (OpenWrt 25.12.7,
   2026-12-22..24): adoption as U6-InWall, per-port VLAN and tagged trunk via the ASIC
   bridge-vlan table, Virtual Network Override FT roaming to/from genuine UniFi APs.
   Port 5 (`wan`) is the uplink, opposite a real U6-IW; Locate blinks `amber:power`;
@@ -329,7 +328,7 @@ installed and the flash has room to spare. See USAGE.md § "The device page".
 One command on the device, over SSH:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh
 ```
 
 `setup.sh` is the whole conversion, guided: it identifies the board, asks what it
@@ -382,11 +381,11 @@ unattended install:
 
 ```sh
 # Auto-detect the board (Buffalo WSR-3200AX4S and other known boards need no --modelmap):
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --no-reboot
 
 # Or name the hardware profile explicitly:
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
 ```
 
@@ -405,7 +404,7 @@ apk add lua lua-cjson luasocket lua-openssl luabitop libuci-lua iw lldpd nftable
 #    tree; install.sh comment-strips it on the way in. A tagged release
 #    (vX.Y.Z) publishes a pre-stripped openuf-X.Y.Z.tar.gz under Releases
 #    instead; it unpacks to openuf-X.Y.Z/ and installs the same way.
-wget -O openuf-src.tar.gz https://codeload.github.com/beimeowbei/openUF-mt7531/tar.gz/main
+wget -O openuf-src.tar.gz https://codeload.github.com/yesrab/openUF/tar.gz/main
 tar xzf openuf-src.tar.gz && cd openUF-main
 sh install.sh install
 #    Re-running this later upgrades in place and KEEPS the device's conf.lua
@@ -523,8 +522,7 @@ Key reference material:
 
 ## License
 
-GPL-3.0-or-later since 2026-10-25, the whole repository, see [LICENSE](LICENSE). This
-mt7531 fork tracks [yesrab/openUF](https://github.com/yesrab/openUF), which began
+GPL-3.0-or-later since 2026-10-25, the whole repository, see [LICENSE](LICENSE). It began
 as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) (MIT): that work is
 distributed here under the GPL with its MIT notice preserved in [NOTICE](NOTICE), which also
 lists the other copyright holders; the 802.11r translator that was the reason for the switch

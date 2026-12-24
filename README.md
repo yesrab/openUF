@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml"><img src="https://github.com/beimeowbei/openUF-mt7531/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <a href="https://github.com/beimeowbei/openUF-mt7531/releases"><img src="https://img.shields.io/github/v/release/beimeowbei/openUF-mt7531?label=release" alt="Release"></a>
+  <a href="https://github.com/yesrab/openUF/actions/workflows/test.yml"><img src="https://github.com/yesrab/openUF/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/yesrab/openUF/releases"><img src="https://img.shields.io/github/v/release/yesrab/openUF?label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <a href="https://www.lua.org/"><img src="https://img.shields.io/badge/Lua-5.1-blue.svg" alt="Lua 5.1"></a>
 </p>
@@ -93,7 +93,7 @@ Any dual-band OpenWrt device with **16 MB of flash or more** and about 5 MB free
 |---|---|
 | TP-Link Archer C5 v1 | The reference device, confirmed end to end |
 | TP-Link TL-WDR3500 v1 | Confirmed; 8 MB flash, needs a custom image with the crypto built in |
-| JioRouter AX6000 JIDU6101 and JIDU6J01 family | Confirmed; WiFi 6, DSA, upstream yesrab's lab APs |
+| JioRouter AX6000 JIDU6101 and JIDU6J01 family | Confirmed; WiFi 6, DSA, the project's own lab APs |
 | JioRouter AX6000 JIDU6J11 family | Qualcomm WiFi 6, five port netdevs. Hardware layout checked on a JIDU6J11 snapshot. Controller provisioning pending |
 | TP-Link Deco M4R v1 / v2 | Adopted and meshed on a v1 by a user |
 | Xiaomi Mi Router AX3000T | Confirmed upstream, WiFi 6 |
@@ -101,7 +101,7 @@ Any dual-band OpenWrt device with **16 MB of flash or more** and about 5 MB free
 | TP-Link Deco M5 v1 / v2 / v3 | From the OpenWrt sources, not yet run on the board |
 | TP-Link Deco M4R v4 | From the OpenWrt sources, not yet run on the board |
 | Dynalink DL-WRX36 | From the OpenWrt sources, not yet run on the board |
-| Buffalo WSR-3200AX4S | mt7531, own profile; hardware-tested in this fork (per-port VLAN, tagged trunk, VNO fast-roam, 2026-12-24) |
+| Buffalo WSR-3200AX4S | mt7531, own profile; hardware-tested (per-port VLAN, tagged trunk, VNO fast-roam, 2026-12-24) |
 | TP-Link WR1043ND v2 | Single band; profile only |
 
 Anything else runs on a generic dual-band or single-band profile, or on one the installer
@@ -124,7 +124,7 @@ moved-socket unicast, then poisoned the main network within ~40 minutes
 One command on the device, over SSH:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh
 ```
 
 The guided installer identifies the board, asks the few things it cannot know, and does
@@ -146,16 +146,16 @@ Unattended, with every answer as an option:
 
 ```sh
 # Auto-detect the board (Buffalo WSR-3200AX4S and other known boards need no --modelmap):
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --no-reboot
 
 # Or name the hardware profile explicitly:
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
 ```
 
 `sh setup.sh --help` lists them all. The packages alone, from the
-[release page](https://github.com/beimeowbei/openUF-mt7531/releases):
+[release page](https://github.com/yesrab/openUF/releases):
 
 ```sh
 apk add --allow-untrusted ./openuf-<ver>.apk ./luci-app-openuf-<ver>.apk   # OpenWrt 25.12
@@ -180,7 +180,7 @@ troubleshooting.
 
 ## Contributing
 
-Issues and pull requests are welcome at [github.com/beimeowbei/openUF-mt7531](https://github.com/beimeowbei/openUF-mt7531).
+Issues and pull requests are welcome at [github.com/yesrab/openUF](https://github.com/yesrab/openUF).
 
 **Report a problem** with the board and OpenWrt version, the controller version, and the
 output of `openuf status` and `logread -e openuf` on the device. Say what the controller
@@ -215,9 +215,7 @@ thing.
 
 ## Credits
 
-This mt7531 fork tracks [yesrab/openUF](https://github.com/yesrab/openUF), adding
-ASIC bridge-vlan per-port VLANs, tagged trunks and VNO fast-roaming for MT7531
-switches. openUF began as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) and
+openUF began as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) and
 still exchanges work with it. Fast roaming with genuine UniFi APs is
 [d-malinowski/unifi-openwrt-roaming](https://github.com/d-malinowski/unifi-openwrt-roaming),
 whose translator and openUF plugin the installer offers to set up. Remote logging, the rollback

@@ -8,7 +8,7 @@
 #         {"installed":"0.4.1","build":"v0.4.1 2026-11-18T17:05Z",
 #          "kind":"apk","latest":"0.4.2","tag":"v0.4.2","newer":true,
 #          "published":"2026-11-22T10:00:00Z",
-#          "url":"https://github.com/beimeowbei/openUF-mt7531/releases/tag/v0.4.2",
+#          "url":"https://github.com/yesrab/openUF/releases/tag/v0.4.2",
 #          "packages":["openuf","luci-app-openuf"],"error":null}
 #       kind is how this device was installed, which decides what an update
 #       installs: "apk" / "opkg" (the openuf package; its packages from the
@@ -51,7 +51,7 @@
 # Busybox ash. Check with `bash -n` and `dash -n`.
 set -u
 
-REPO=${OPENUF_REPO:-beimeowbei/openUF-mt7531}
+REPO=${OPENUF_REPO:-yesrab/openUF}
 API=${OPENUF_OTA_API:-https://api.github.com/repos/$REPO/releases}
 # Overridable by the tests only.
 RUN=${OPENUF_OTA_RUN:-/tmp}

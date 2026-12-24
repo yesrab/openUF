@@ -85,7 +85,7 @@ adopted `state.json`, else `conf.lua`'s default) actually is `https://`.
 ### The guided installer (`setup.sh`)
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh
 ```
 
 Unattended, with every answer as an option. Known boards (e.g. the Buffalo
@@ -93,11 +93,11 @@ WSR-3200AX4S) are auto-detected, so `--modelmap` can be omitted:
 
 ```sh
 # Auto-detect the board:
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --no-reboot
 
 # Or name the hardware profile explicitly:
-wget -qO- https://raw.githubusercontent.com/beimeowbei/openUF-mt7531/main/setup.sh | sh -s -- \
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
     --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
 ```
 
@@ -300,13 +300,13 @@ the same lean tree a release would ship:
 
 ```sh
 # On the OpenWrt device
-wget -O openuf-src.tar.gz https://codeload.github.com/beimeowbei/openUF-mt7531/tar.gz/main
+wget -O openuf-src.tar.gz https://codeload.github.com/yesrab/openUF/tar.gz/main
 tar xzf openuf-src.tar.gz && cd openUF-main
 sh install.sh install
 ```
 
 Releases are tagged `vX.Y.Z`; each one publishes a pre-stripped `openuf-X.Y.Z.tar.gz`
-plus its `.sha256` via GitHub Actions under `https://github.com/beimeowbei/openUF-mt7531/releases`.
+plus its `.sha256` via GitHub Actions under `https://github.com/yesrab/openUF/releases`.
 It is the archive the OpenWrt package builds from, it unpacks to `openuf-X.Y.Z/`, and it
 installs the same way. If you're
 working from a git checkout instead (e.g. for development), the old transfer-then-install
