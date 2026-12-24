@@ -2034,6 +2034,14 @@ function M.build_json(st, cfg, ufhw)
 	end
 	local mgmt_vlan = (cfg and cfg.net and cfg.net.lan_vlanid) or 1
 	local cpu_iface = iface_by_name[cfg and cfg.net and cfg.net.lan_cpueth]
+	-- Bridge-vlan opt-in: assigned sockets never leave br-lan, so the
+	-- br-openuf<vid> name read below cannot label their hosts. The
+	-- generated table itself is the record; read it once per pass.
+	local bvlan_sockets = {}
+	if M._switchvlan and M._switchvlan.bridge_vlan_sockets then
+		local ok_bv, m = pcall(M._switchvlan.bridge_vlan_sockets)
+		if ok_bv and type(m) == "table" then bvlan_sockets = m end
+	end
 
 	local port_table = {}
 	-- Sockets openUF moved out of the uplink bridge, for _host_fdb_want.
@@ -2191,6 +2199,7 @@ function M.build_json(st, cfg, ufhw)
 				-- bridge, which is the same thing as VLAN 1.
 				local port_vlan = sock_bridge
 					and tonumber(sock_bridge:match("^br%-openuf(%d+)$")) or nil
+				if not port_vlan then port_vlan = bvlan_sockets[p.ifname] end
 				if port_vlan == mgmt_vlan then port_vlan = nil end
 				entry.mac_table = arr(_filter_hosts(
 					M._sysinfo.mac_table, p.ifname, sock_bridge, allow_tap,
@@ -5220,6 +5229,7 @@ function M.handle_response(json_str, st, cfg)
 					-- inside `type(sys_raw) == "string"`, never on a noop.
 					local had_applied = st.swvlan_backup ~= nil
 						or st.dsa_brlan_ports ~= nil
+						or st.bvlan_backup ~= nil
 					if (sw and not sw.enabled) or (sw == nil and had_applied) then
 						-- Explicit disable: unticking the device-level "Port
 						-- VLAN" box keeps the switch.* block on the wire with
@@ -5249,6 +5259,15 @@ function M.handle_response(json_str, st, cfg)
 						-- br-lan holding the port ORDER openUF had left it in.
 						if (cfg and cfg.vlan and cfg.vlan.ports)
 							and #wireless_vlans > 0 then
+							M._switchvlan.apply(sw, cfg, st, wireless_vlans,
+								uplink_phys, uplink_ifname)
+						elseif M._switchvlan.bridge_vlan_enabled
+							and M._switchvlan.bridge_vlan_enabled(cfg) then
+							-- Bridge-vlan opt-in: Port VLAN off shrinks the
+							-- table to the management row plus whatever the
+							-- tagged SSIDs still need declared; restore()
+							-- would tear the table down under a live IoT
+							-- WLAN and strand its tagged uplink frames.
 							M._switchvlan.apply(sw, cfg, st, wireless_vlans,
 								uplink_phys, uplink_ifname)
 						else

@@ -78,3 +78,18 @@ The bridge-MAC and `lan_cpueth` rules are in [device-maps.md](device-maps.md).
   bridge is not written (the DSA presets' `lan_cpueth = "br-lan"` would bind lldpd to the one
   netdev it hears nothing on); a `cid_interface` equal to `net.lan_name` (what `setup.sh` and
   `openuf-convert.sh` write) is left as it is.
+- **Bridge-vlan per-port VLAN is opt-in (`bridge_vlan_ports`, default off) and single-owner.**
+  The bridge-move is broken on mt7531 (Buffalo WSR-3200AX4S, 2026-12-22/23): unicast
+  blackholed, learning-off-on-uplink floods the main network within ~40 min. With the
+  opt-in, `switchvlan.bvlan_apply` generates the whole `openuf_bvlan<vid>` table on
+  `br-lan` (management row from the modelmap constant, uplink `u*` there and `t` in
+  every other row, tagged-SSID/PPSK/VNO VIDs declared from `wireless_vlans`) and moves
+  management to `br-lan.<mgmt_vid>` in the SAME commit -- netifd auto-enables
+  vlan_filtering when any bridge-vlan section exists and `local '1'` is tagged-only CPU
+  membership, so table-without-migration strands management (measured). Foreign
+  bridge-vlan sections on br-lan are refused, never adopted/deleted. Sockets never
+  leave br-lan, learning stays on, the nft tap has nothing to do, and wired-host
+  `host.vlan` comes from `switchvlan.bridge_vlan_sockets` (no `br-openuf<vid>` name to
+  read). `ensure_vlan_network`'s `br-lan.<vid>` + learning-off override stays as-is
+  under IVL. Ledger `st.bvlan_backup`; disabling the opt-in or `restore()` removes the
+  table and restores management shape in one commit.

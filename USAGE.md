@@ -833,7 +833,7 @@ address; see § 2, "The device page".
 |---|---|
 | `modelmap` | `auto` (the shipped profile that declares this board), a profile name from `/usr/lib/openuf/modelmap/`, or `custom` (the `device`, `port`, `vlan`, `swport` and `radio` sections) |
 | `ufmodel` | `auto` (the profile's own identity), a name from `/usr/lib/openuf/ufmodel/`, or `custom` (the `identity` section) |
-| `inform_url`, `use_only_unifi_wlan`, `keep_wlan_section` (a list), `l2_announce`, `neighbour_scan_interval`, `rrm_enrichment`, `rrm_request_interval`, `assoc_tracker`, `neighbour_list`, `apply_rollback`, `device_login`, `encrypted_syslog`, `roam_assist_diff_db`, `igmp_snooping`, `rts_threshold_ng`, `rts_threshold_na`, `country_override`, `bootstrap_adopt_user`, `debug_dump_file`, `debug_dump_requests`, `debug_dump_max_bytes`, `state_file`, `unhandled_file` | The `conf.lua` option of the same name, below. Booleans are `1`/`0`; an empty string clears an optional one |
+| `inform_url`, `use_only_unifi_wlan`, `keep_wlan_section` (a list), `l2_announce`, `neighbour_scan_interval`, `rrm_enrichment`, `rrm_request_interval`, `assoc_tracker`, `neighbour_list`, `apply_rollback`, `device_login`, `encrypted_syslog`, `roam_assist_diff_db`, `igmp_snooping`, `bridge_vlan_ports`, `rts_threshold_ng`, `rts_threshold_na`, `country_override`, `bootstrap_adopt_user`, `debug_dump_file`, `debug_dump_requests`, `debug_dump_max_bytes`, `state_file`, `unhandled_file` | The `conf.lua` option of the same name, below. Booleans are `1`/`0`; an empty string clears an optional one |
 
 A custom hardware profile is the modelmap's fields as UCI sections -- one `port` section
 per RJ45 socket (`idx`, then `ifname` on DSA or `swport` on swconfig), a `vlan` section
@@ -1484,6 +1484,22 @@ then has it unticked receives a `system_cfg` with no `switch.*` keys at all rath
 gates set to `disabled`. openUF treats that as off only while it holds a ledger, so there is
 something to undo. Moving a socket between bridges is invisible to the attached host, which
 keeps its old lease on the wrong subnet — bounce the port or power-cycle the device.
+
+**mt7531 boards: `bridge_vlan_ports`.** The bridge-move above is broken on the
+MT7531 switch (measured on a Buffalo WSR-3200AX4S, 2026-12-22: DHCP completes, unicast
+to the gateway is blackholed by the ASIC's single address table, and the learning-off
+workaround floods the main network within the hour). On such a board, set
+`bridge_vlan_ports = true` (UCI: `option bridge_vlan_ports '1'`): openUF then generates
+the whole `config bridge-vlan` table on `br-lan` from the controller's assignments --
+sections `openuf_bvlan<id>`, every socket native in exactly one VLAN, the uplink tagged
+into every other VLAN including tagged-SSID/PPSK/VNO VLANs -- and moves management to
+`br-lan.<mgmt vlan>` in the same commit (without that, `vlan_filtering` strands the AP:
+the CPU port is a tagged-only member). Learning stays on everywhere. Hand-written
+`bridge-vlan` sections on `br-lan` are refused, never overwritten -- remove them first
+(no reload needed) and the next push regenerates the table. Turning the option back off
+removes the table and restores the management shape on the next push. Verified by
+hand-written UCI on the Buffalo (2026-12-23, one-hour soak); the generated table is
+unit-tested to that exact shape.
 
 Three things must line up or the port is skipped rather than guessed at:
 

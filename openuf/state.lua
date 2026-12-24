@@ -123,6 +123,9 @@ local TYPED = {
 	-- back and the board keeps openUF's VLAN config forever.
 	swvlan_backup             = "table",
 	dsa_brlan_ports           = "table",
+	-- The bridge-vlan opt-in's ledger: management interface device and
+	-- vlan_filtering flag as the board shipped them (switchvlan.bvlan_*).
+	bvlan_backup              = "table",
 	-- The controller's ebtables.* intent ({bpdu, tagdrop, ifnames}), so the
 	-- nft rules l2guard builds from it come back after a reboot like the
 	-- blocklist does.

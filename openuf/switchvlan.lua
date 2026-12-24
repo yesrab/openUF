@@ -18,8 +18,10 @@
 	(TP-Link WDR3500, Archer C5 v1, WR1043ND v2) get `switch_vlan` sections and
 	need a modelmap physical-port map. Modern OpenWrt (21.02+) is DSA, where
 	there is no switch table to write: M.dsa_apply moves the assigned socket out
-	of br-lan and into that VLAN's bridge instead. `config bridge-vlan` is
-	deliberately NOT used -- see PROTOCOL-VALIDATION.md for the netifd reasons.
+	of br-lan and into that VLAN's bridge instead. That bridge-move is broken
+	on mt7531 (measured, see below), so an opt-in alternative --
+	M.bvlan_apply, `bridge_vlan_ports` -- generates `config bridge-vlan`
+	sections on br-lan instead. Default off; mt7530 boards keep the move.
 
 	**swconfig is not verified against real switch hardware.** The validation
 	container has no switch, no swconfig binary, and only a mock UCI. What is
@@ -39,6 +41,13 @@
 	other direction of that hazard, adopted 2026-12-22 (upstream 82bf451): the
 	VLAN bridge going VLAN-aware while it holds a socket, and the uplink host
 	entries that stop the flood toward its hosts.
+	mt7531 has since been exercised on a Buffalo WSR-3200AX4S (2026-12-22) and
+	needed one more override the mt7530 did not: learning off on the physical
+	uplink socket while a socket is moved (see dsa_apply). The JioRouter
+	boards' mt7531 is the same driver family but has not itself been run yet.
+	That override then poisoned the Buffalo's main network within ~40 min,
+	so it is NOT a fix; the bridge-vlan table verified on the same board
+	2026-12-23 (M.bvlan_apply, opt-in) is the mt7531 path.
 
 	**Reversibility.** Assigning a port to a VLAN requires removing it from the
 	stock VLAN's port list, so unlike the wireless side this module cannot stay
@@ -280,7 +289,16 @@ end
 -- Returns true when UCI was changed and a reload was issued.
 function M.apply(sw, cfg, st, wireless_vlans, uplink_phys, uplink_ifname)
 	local has_wireless = wireless_vlans and #wireless_vlans > 0
-	if (not sw or not sw.enabled) and not has_wireless then return false end
+	-- The bridge-vlan opt-in also runs on a push with no switch.* and no
+	-- tagged SSID: enabling it must declare the management row and
+	-- migrate management even before any port is assigned, and disabling
+	-- it must clean its table up on the next push whatever that push
+	-- carries. The ledger is the proof there is something to clean.
+	local bvlan = M.bridge_vlan_enabled(cfg)
+		or (st and st.bvlan_backup ~= nil)
+	if (not sw or not sw.enabled) and not has_wireless and not bvlan then
+		return false
+	end
 	if not cfg then return false end
 	-- dev.conf.vlan is a SWCONFIG requirement -- it is the physical port-number
 	-- map. A DSA board correctly has none (each socket is its own netdev), so
@@ -297,6 +315,27 @@ function M.apply(sw, cfg, st, wireless_vlans, uplink_phys, uplink_ifname)
 
 	local backend = M.detect_backend(cursor)
 	if backend ~= "swconfig" then
+		-- Opt-in bridge-vlan (mt7531): the whole table is generated from
+		-- controller intent, wireless VIDs included. detect_backend
+		-- returns "dsa" once our sections exist; that is this same path,
+		-- and no other caller branches on it.
+		if M.bridge_vlan_enabled(cfg) then
+			return M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
+		end
+		-- Just disabled: remove the table and restore management shape
+		-- in one commit, and stop. The bridge-move below gets its turn
+		-- on the next push, against a bridge that is back to stock --
+		-- doing both in one reload would move sockets under a table
+		-- that is disappearing in the same breath.
+		if st and st.bvlan_backup ~= nil then
+			return M.bvlan_cleanup(st, cfg)
+		end
+		-- Sections without a ledger (daemon died between the UCI commit
+		-- and the state save): still ours, still to be removed before
+		-- any bridge-move runs under vlan_filtering.
+		if next(M.bridge_vlan_sockets(cursor)) then
+			return M.bvlan_cleanup(st, cfg)
+		end
 		-- DSA needs no trunk for a tagged SSID (the switch passes tags with
 		-- vlan_filtering off, and the 8021q device takes the VID before the
 		-- bridge sees it), so wireless_vlans has nothing to do here. Per-port
@@ -925,6 +964,435 @@ function M.dsa_apply(sw, cfg, st, uplink_ifname)
 	return true
 end
 
+-- === DSA bridge-vlan: per-port VLAN as ASIC state (opt-in) =================
+--
+-- The bridge-move above is verified on mt7530 and BROKEN on mt7531: the
+-- Buffalo WSR-3200AX4S measurement (2026-12-22, in dsa_apply's uplink
+-- comment) showed the ASIC resolving moved-socket<->gateway unicast in
+-- hardware and blackholing it, and the learning-off workaround that fixed
+-- it poisoned the main network within ~40 minutes (unknown-unicast
+-- flooding, host misattribution, IoT devices dropping). Neither is
+-- shippable on that chip.
+--
+-- What DOES work there, verified by hand-written UCI on the same Buffalo
+-- (2026-12-23, >=1 h soak, canaries quiet, assigned sockets' tx counters
+-- at 0 = ASIC-forwarded): `config bridge-vlan` sections on br-lan with
+-- vlan_filtering, i.e. telling the switch each socket's VLAN membership
+-- instead of blinding it. Learning stays on everywhere; IVL separates the
+-- FDB per VLAN. This is the DSA-native spelling of what a real U6-IW's
+-- mcad programs into its ESS switch via SSDK (member bitmap + per-port
+-- tagging + FID) -- one owner writing the whole table.
+--
+-- It is OPT-IN (`bridge_vlan_ports`, default off) because it rewrites the
+-- management bridge's shape, which is exactly the dangerous thing the
+-- bridge-move was designed to avoid, and because mt7530 boards already
+-- work without it. The traps, all measured on the Buffalo 2026-12-23:
+--
+--   * netifd auto-enables vlan_filtering the moment ANY bridge-vlan
+--     section names the bridge. There is no declare-now-enable-later.
+--   * `local '1'` makes the CPU/bridge port a TAGGED member only -- no
+--     PVID, no untagged. Management on raw br-lan therefore strands the
+--     moment the sections land. The management interface must move to
+--     br-lan.<mgmt_vid> in the SAME commit, or not at all. This stranded
+--     the Buffalo once; it is why the table, the filtering flag and the
+--     interface device are written here as one atomic unit.
+--   * A bridge member named in no section loses the default VLAN 1 and
+--     its frames are dropped. Every socket must appear in exactly one
+--     row as `u*`; VAPs are covered by netifd's vlan hotplug (an
+--     untagged WLAN joins network `lan`, whose device is now
+--     br-lan.<mgmt_vid>, so the VAP lands in the management VLAN
+--     untagged/PVID -- verified wl1-ap0 on the Buffalo).
+--   * Tagged SSID / PPSK / MAC-VLAN (VNO) VLANs keep their existing
+--     shape -- VAP -> br-openuf<vid> -> br-lan.<vid> -- and only need
+--     their VID declared here (`wan:t` + local) so the tagged frames
+--     have somewhere to land. That is why wireless_vlans is an input:
+--     a VID with a wireless L2 but no bridge-vlan row is dropped by
+--     filtering even though UCI looks correct.
+--   * Foreign bridge-vlan sections on br-lan are REFUSED, never adopted
+--     or deleted: two owners writing one ASIC table is how the display
+--     and the hardware diverge. An operator with hand-written sections
+--     removes them (without a reload) in the same maintenance window
+--     that enables this; the first push then regenerates the table.
+--
+-- Ownership: sections `openuf_bvlan<vid>`, the br-lan device's
+-- `vlan_filtering` option, and the management interface's `device`
+-- option. The ledger (st.bvlan_backup) snapshots the last two before the
+-- first mutation so cleanup restores the board's own shape.
+
+local OPENUF_BVLAN_PREFIX = "openuf_bvlan"
+
+-- The opt-in. cfg is dev.conf with the runtime options merged as
+-- cfg.config (inform.lua); absent means off, which is every board that
+-- has not explicitly asked for this.
+function M.bridge_vlan_enabled(cfg)
+	return cfg ~= nil and cfg.config ~= nil
+		and cfg.config.bridge_vlan_ports == true
+end
+
+local function valid_vid(v)
+	local n = tonumber(v)
+	if n and n == math.floor(n) and n >= 1 and n <= 4094 then return n end
+	return nil
+end
+
+-- The whole bridge-vlan table for one push, as an ordered list of
+-- {vid = n, ports = {"lan1:u*", "wan:t", ...}}. Pure: no UCI, no I/O, so
+-- the exact table a board will run is unit-testable.
+--
+-- sockets:   every physical socket on the bridge, in reporting order,
+--            uplink included. Each appears exactly once as `u*`, in its
+--            assigned VLAN or the management VLAN.
+-- assigned:  {[ifname] = vid} native assignments (dsa_members inverted).
+-- extra_vids: set of VIDs needing a tagged row with no native socket
+--            (tagged SSID / PPSK / VNO), from wireless_vlans.
+-- uplink:    the uplink socket; `u*` in the management row, `t` in every
+--            other row. Never assigned -- callers refuse that upstream,
+--            and this function ignores an assignment for it rather than
+--            strand the device if one slips through.
+-- mgmt_vid:  the management/native VLAN, generated from the modelmap
+--            constant, never from controller input.
+function M.bridge_vlan_table(sockets, assigned, extra_vids, uplink, mgmt_vid)
+	mgmt_vid = valid_vid(mgmt_vid) or 1
+	assigned = assigned or {}
+	local rows, order = {}, {}
+	local function row(vid)
+		if not rows[vid] then
+			rows[vid] = {vid = vid, ports = {}}
+			order[#order + 1] = vid
+		end
+		return rows[vid]
+	end
+	row(mgmt_vid)
+	for _, ifname in ipairs(sockets or {}) do
+		local vid = valid_vid(assigned[ifname])
+		if ifname == uplink or not vid then vid = mgmt_vid end
+		local r = row(vid)
+		r.ports[#r.ports + 1] = ifname .. ":u*"
+	end
+	for vid in pairs(extra_vids or {}) do
+		local n = valid_vid(vid)
+		if n and n ~= mgmt_vid then row(n) end
+	end
+	-- The uplink trunks every non-management VID, tagged. Appended after
+	-- the native sockets so a row reads "lan3:u* wan:t" -- the shape the
+	-- Buffalo soak ran.
+	for _, vid in ipairs(order) do
+		if vid ~= mgmt_vid and uplink then
+			local r = rows[vid]
+			r.ports[#r.ports + 1] = uplink .. ":t"
+		end
+	end
+	table.sort(order)
+	local out = {}
+	for _, vid in ipairs(order) do out[#out + 1] = rows[vid] end
+	return out
+end
+
+-- {[ifname] = vid} read back from openUF's own bridge-vlan sections:
+-- which native VLAN each socket currently carries. inform.lua's
+-- port_table uses this to label wired hosts (host.vlan) -- a socket that
+-- never left br-lan has no br-openuf<vid> name to read the VLAN off, and
+-- without the label the controller files its hosts under the management
+-- network. Empty when the feature has written nothing.
+function M.bridge_vlan_sockets(cursor)
+	local c = cursor or get_uci().cursor()
+	local out = {}
+	c:foreach("network", "bridge-vlan", function(s)
+		local vid = s[".name"] and s[".name"]:match("^" .. OPENUF_BVLAN_PREFIX .. "(%d+)$")
+		if vid then
+			for _, tok in ipairs(as_list(s.ports)) do
+				local ifname = tostring(tok):match("^([^:]+):u%*$")
+				if ifname then out[ifname] = tonumber(vid) end
+			end
+		end
+	end)
+	return out
+end
+
+-- Every bridge-vlan section on the LAN bridge, split by owner. Foreign
+-- sections are the refusal case above; ours are reconciled.
+local function bvlan_sections(cursor, lan_name)
+	local ours, foreign = {}, {}
+	cursor:foreach("network", "bridge-vlan", function(s)
+		if s.device == lan_name then
+			local vid = s[".name"] and s[".name"]:match("^" .. OPENUF_BVLAN_PREFIX .. "(%d+)$")
+			if vid then ours[tonumber(vid)] = s
+			else foreign[#foreign + 1] = s[".name"] end
+		end
+	end)
+	return ours, foreign
+end
+
+local function same_list(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do if a[i] ~= b[i] then return false end end
+	return true
+end
+
+-- Apply a parsed switch table on a DSA board via bridge-vlan.
+-- wireless_vlans: tagged SSID / PPSK / VNO VIDs (inform._wireless_vlans);
+--   each needs a declared row or filtering drops its uplink frames.
+-- Returns true when UCI changed and a reload was issued.
+function M.bvlan_apply(sw, cfg, st, wireless_vlans, uplink_ifname)
+	local uci = get_uci()
+	local cursor = uci.cursor()
+	local lan_name = "br-" .. ((cfg and cfg.net and cfg.net.lan_name) or "lan")
+	local lan_iface = (cfg and cfg.net and cfg.net.lan_name) or "lan"
+	local mgmt_vid = valid_vid(cfg and cfg.net and cfg.net.lan_vlanid) or 1
+	local lan_sec = find_lan_bridge(cursor, lan_name)
+	if not lan_sec then
+		io.stderr:write(("switchvlan: no `config device` for %s -- bridge-vlan "
+			.. "per-port VLAN not applied\n"):format(lan_name))
+		return false
+	end
+
+	local ours, foreign = bvlan_sections(cursor, lan_name)
+	if #foreign > 0 then
+		io.stderr:write(("switchvlan: %s already has bridge-vlan section(s) "
+			.. "openUF does not own (%s) -- refusing to write a second table "
+			.. "over them. Remove them (no reload needed) and the next push "
+			.. "regenerates the whole table\n")
+			:format(lan_name, table.concat(foreign, ", ")))
+		return false
+	end
+
+	-- The management interface must be on the LAN bridge (raw, before
+	-- migration) or already on its management VLAN device. Anything else
+	-- -- a swconfig eth0.1, an operator's br-lan.2 -- is a shape this
+	-- module does not understand well enough to rewrite.
+	local mgmt_device = cursor:get("network", lan_iface, "device")
+	local mgmt_want = lan_name .. "." .. tostring(mgmt_vid)
+	if mgmt_device ~= lan_name and mgmt_device ~= mgmt_want then
+		io.stderr:write(("switchvlan: management interface %s is on %s, not %s "
+			.. "or %s -- bridge-vlan per-port VLAN not applied\n")
+			:format(lan_iface, tostring(mgmt_device), lan_name, mgmt_want))
+		return false
+	end
+
+	-- The uplink: measured if detection answered, else the modelmap's
+	-- static declaration, else refuse. Tagging the wrong socket strands
+	-- the device, and a table with no trunk is a lie.
+	if not uplink_ifname then
+		for _, p in ipairs((cfg and cfg.net and cfg.net.ports) or {}) do
+			if p.uplink and p.ifname then uplink_ifname = p.ifname break end
+		end
+	end
+	if not uplink_ifname then
+		io.stderr:write("switchvlan: uplink socket unknown -- bridge-vlan "
+			.. "table left exactly as it is\n")
+		return false
+	end
+
+	local members = M.dsa_members(sw, cfg, uplink_ifname)
+	local assigned = {}
+	for vid, list in pairs(members) do
+		if valid_vid(vid) and vid ~= mgmt_vid then
+			for _, ifname in ipairs(list) do assigned[ifname] = vid end
+		end
+	end
+
+	-- Socket universe: the modelmap's sockets in modelmap order, then any
+	-- other plain member of the bridge (an operator's extra socket must
+	-- keep its management membership, or filtering drops it). A member
+	-- with a dot is a sub-device, not a socket -- a shape this table
+	-- cannot declare -- so refuse rather than guess its membership.
+	local sockets, seen = {}, {}
+	for _, p in ipairs((cfg and cfg.net and cfg.net.ports) or {}) do
+		if p.ifname and not seen[p.ifname] then
+			seen[p.ifname] = true
+			sockets[#sockets + 1] = p.ifname
+		end
+	end
+	if not seen[uplink_ifname] then
+		seen[uplink_ifname] = true
+		sockets[#sockets + 1] = uplink_ifname
+	end
+	local lan_ports = as_list(cursor:get("network", lan_sec, "ports"))
+	for _, ifname in ipairs(lan_ports) do
+		if tostring(ifname):find("%.") then
+			io.stderr:write(("switchvlan: %s member %s is a sub-device -- "
+				.. "bridge-vlan per-port VLAN not applied\n")
+				:format(lan_name, tostring(ifname)))
+			return false
+		end
+		if not seen[ifname] then
+			seen[ifname] = true
+			sockets[#sockets + 1] = ifname
+		end
+	end
+	-- Assigned sockets a previous bridge-move took out of the bridge are
+	-- in the modelmap list already; the table puts them back below.
+
+	local extra = {}
+	for _, vid in ipairs(wireless_vlans or {}) do
+		local n = valid_vid(vid)
+		if n and n ~= mgmt_vid then extra[n] = true end
+	end
+	local desired = M.bridge_vlan_table(sockets, assigned, extra,
+		uplink_ifname, mgmt_vid)
+
+	-- Reconcile against what is already written. Steady state must be a
+	-- no-op: every setparam re-carries switch.*, and a reload per inform
+	-- bounces the uplink.
+	local changed = false
+	local desired_vids = {}
+	for _, r in ipairs(desired) do
+		desired_vids[r.vid] = true
+		local sec = OPENUF_BVLAN_PREFIX .. tostring(r.vid)
+		local cur = ours[r.vid]
+		if not cur
+			or tostring(cur.vlan or "") ~= tostring(r.vid)
+			or not same_list(as_list(cur.ports), r.ports)
+			or tostring(cur["local"] or "1") ~= "1" then
+			changed = true
+		end
+	end
+	for vid in pairs(ours) do
+		if not desired_vids[vid] then changed = true end
+	end
+	if tostring(cursor:get("network", lan_sec, "vlan_filtering") or "") ~= "1" then
+		changed = true
+	end
+	if mgmt_device ~= mgmt_want then changed = true end
+	-- Every socket back in the bridge (undoing a bridge-move), order
+	-- preserved, missing ones appended.
+	local want_ports, have_port = {}, {}
+	for _, ifname in ipairs(lan_ports) do
+		want_ports[#want_ports + 1] = ifname
+		have_port[ifname] = true
+	end
+	for _, ifname in ipairs(sockets) do
+		if not have_port[ifname] then
+			want_ports[#want_ports + 1] = ifname
+			changed = true
+		end
+	end
+	-- Sockets a bridge-move left in a VLAN bridge, and the learning
+	-- overrides that move needed: both must go in the same commit, or
+	-- the socket is a member of two bridges / still not learning.
+	local brdev_edits, override_doomed = {}, {}
+	cursor:foreach("network", "device", function(s)
+		local name = s[".name"] or ""
+		if name:match("^" .. OPENUF_BRDEV_PREFIX .. "%d+$") then
+			local out, diff = {}, false
+			for _, ifname in ipairs(as_list(s.ports)) do
+				if seen[ifname] and ifname ~= uplink_ifname then diff = true
+				else out[#out + 1] = ifname end
+			end
+			if diff then brdev_edits[name] = out; changed = true end
+		elseif name:match("^" .. OPENUF_BRPORT_PREFIX .. "%d+_")
+			-- The bridge-move's uplink learning override, by literal
+			-- name: this path must clean it up whether or not the
+			-- bridge-move code that writes it is present.
+			or name == OPENUF_BRPORT_PREFIX .. "_uplink" then
+			override_doomed[#override_doomed + 1] = name
+			changed = true
+		end
+	end)
+
+	if not changed then return false end
+
+	-- Ledger first, only ever the pristine shape. Sections already
+	-- present with no ledger means a previous apply committed UCI and
+	-- died before the state save: the current shape is then OURS, not
+	-- the board's, so the pristine shape is inferred as stock (raw
+	-- bridge, no filtering flag) rather than snapshotted.
+	if st and st.bvlan_backup == nil then
+		if next(ours) then
+			st.bvlan_backup = {lan_device = lan_name, vlan_filtering = ""}
+		else
+			st.bvlan_backup = {
+				lan_device = mgmt_device,
+				vlan_filtering = tostring(
+					cursor:get("network", lan_sec, "vlan_filtering") or ""),
+			}
+		end
+	end
+
+	for vid in pairs(ours) do
+		if not desired_vids[vid] then
+			cursor:delete("network", OPENUF_BVLAN_PREFIX .. tostring(vid))
+		end
+	end
+	for _, r in ipairs(desired) do
+		local sec = OPENUF_BVLAN_PREFIX .. tostring(r.vid)
+		cursor:set("network", sec, "bridge-vlan")
+		cursor:set("network", sec, "device", lan_name)
+		cursor:set("network", sec, "vlan", tostring(r.vid))
+		cursor:set("network", sec, "ports", r.ports)
+		cursor:set("network", sec, "local", "1")
+	end
+	cursor:set("network", lan_sec, "vlan_filtering", "1")
+	if not same_list(want_ports, lan_ports) then
+		cursor:set("network", lan_sec, "ports", want_ports)
+	end
+	for name, ports in pairs(brdev_edits) do
+		cursor:set("network", name, "ports", ports)
+	end
+	for _, name in ipairs(override_doomed) do
+		cursor:delete("network", name)
+	end
+	-- Management migration LAST in the write set, same commit: netifd
+	-- sees the table and br-lan.<mgmt_vid> together, never one without
+	-- the other.
+	cursor:set("network", lan_iface, "device", mgmt_want)
+
+	cursor:commit("network")
+	M._exec("/etc/init.d/network reload 2>/dev/null")
+	-- Overrides are gone; the nft tap has nothing left to watch.
+	M.reconcile_mac_taps(cursor)
+	return true
+end
+
+-- Undo bvlan_apply: drop openUF's table, put the management interface
+-- and the filtering flag back to the ledger's shape, one commit. The
+-- sockets stay in br-lan (they never left); a following bridge-move
+-- push reassigns them if the controller still wants that. Foreign
+-- sections are not touched -- if any exist alongside ours, removing
+-- ours still leaves a filtering bridge, so management stays migrated
+-- and only the ledger is spent.
+function M.bvlan_cleanup(st, cfg)
+	local uci = get_uci()
+	local cursor = uci.cursor()
+	local lan_name = "br-" .. ((cfg and cfg.net and cfg.net.lan_name) or "lan")
+	local lan_iface = (cfg and cfg.net and cfg.net.lan_name) or "lan"
+	local ours, foreign = bvlan_sections(cursor, lan_name)
+	if not next(ours) and not (st and st.bvlan_backup) then return false end
+
+	local lan_sec = find_lan_bridge(cursor, lan_name)
+	local backup = (st and st.bvlan_backup) or {}
+	local changed = false
+	for vid in pairs(ours) do
+		cursor:delete("network", OPENUF_BVLAN_PREFIX .. tostring(vid))
+		changed = true
+	end
+	if #foreign == 0 then
+		if lan_sec then
+			if backup.vlan_filtering and backup.vlan_filtering ~= "" then
+				if tostring(cursor:get("network", lan_sec, "vlan_filtering") or "")
+					~= backup.vlan_filtering then
+					cursor:set("network", lan_sec, "vlan_filtering",
+						backup.vlan_filtering)
+					changed = true
+				end
+			elseif cursor:get("network", lan_sec, "vlan_filtering") ~= nil then
+				cursor:delete("network", lan_sec, "vlan_filtering")
+				changed = true
+			end
+		end
+		local want_device = backup.lan_device or lan_name
+		if cursor:get("network", lan_iface, "device") ~= want_device then
+			cursor:set("network", lan_iface, "device", want_device)
+			changed = true
+		end
+	end
+	if st then st.bvlan_backup = nil end
+	if not changed then return false end
+	cursor:commit("network")
+	M._exec("/etc/init.d/network reload 2>/dev/null")
+	return true
+end
+
 -- === Getting the hosts back that `learning '0'` took away ==================
 --
 -- dsa_apply has to turn MAC learning off on every socket it moves into a VLAN
@@ -1262,10 +1730,20 @@ end
 function M.restore(st, cfg)
 	local uci = get_uci()
 	local cursor = uci.cursor()
+	-- Bridge-vlan first: its cleanup restores the management shape the
+	-- other paths assume. Both ledgers at once should not happen (the
+	-- opt-in supersedes the bridge-move), but a board that switched
+	-- modes mid-flight gets both undone rather than one stranded.
+	local bvlan_removed = false
+	if (st and st.bvlan_backup) or next(M.bridge_vlan_sockets(cursor)) then
+		bvlan_removed = M.bvlan_cleanup(st, cfg)
+	end
 	-- A DSA board has no switch_vlan sections to drop and a different thing to
 	-- put back; the presence of its ledger is what says so.
-	if st and st.dsa_brlan_ports then return M.dsa_restore(st, cfg) end
-	local removed = false
+	if st and st.dsa_brlan_ports then
+		return M.dsa_restore(st, cfg) or bvlan_removed
+	end
+	local removed = bvlan_removed
 	local doomed = {}
 	cursor:foreach("network", "switch_vlan", function(s)
 		if s[".name"] and s[".name"]:match("^" .. OPENUF_VLAN_PREFIX) then
