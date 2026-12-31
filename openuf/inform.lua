@@ -50,6 +50,7 @@ local sysconf   = _require_sibling("sysconf")
 local remotelog = _require_sibling("remotelog")
 local applyguard = _require_sibling("applyguard")
 local nrlist    = _require_sibling("nrlist")
+local pathmon   = _require_sibling("pathmon")
 local devlogin  = _require_sibling("devlogin")
 local l2guard   = _require_sibling("l2guard")
 local roamassist = _require_sibling("roamassist")
@@ -101,6 +102,7 @@ M._sysconf    = sysconf
 M._remotelog  = remotelog
 M._applyguard = applyguard
 M._nrlist     = nrlist
+M._pathmon    = pathmon
 M._devlogin   = devlogin
 -- One crypto instance for the seal, the one the tests can stub.
 if remotelog then remotelog._crypto = crypto end
@@ -1636,6 +1638,8 @@ function M.build_json(st, cfg, ufhw)
 			local noise = noise_by_radio[vap.radio_name]
 			if type(noise) ~= "number" or noise >= 0 then noise = nil end
 			local sta_table = {}
+			local ok_6, ip6_by_mac = pcall(M._sysinfo.ip6_by_mac)
+			if not ok_6 or type(ip6_by_mac) ~= "table" then ip6_by_mac = {} end
 			for sta_i, sta in ipairs(stas) do
 				local ifname = sta_ifname[sta_i]
 				station_macs[sta.mac] = true
@@ -1733,7 +1737,11 @@ function M.build_json(st, cfg, ufhw)
 
 				local sta_gen = (type(sta.mac) == "string" and assoc_gens[sta.mac:lower()])
 					or sta.tx_generation
+				local ip6 = type(sta.mac) == "string" and ip6_by_mac[sta.mac:lower()] or nil
 				sta_table[#sta_table + 1] = {
+					-- The addresses this AP's own neighbour table holds for
+					-- the client: what it heard, which need not be all of them.
+					ipv6_addresses = ip6 and arr(ip6) or nil,
 					-- On an uplink VAP the one "station" is the parent's downlink
 					-- BSS; serialno names the parent device, which is how the
 					-- controller attributes the wireless uplink (nil otherwise).
@@ -2248,6 +2256,7 @@ function M.build_json(st, cfg, ufhw)
 	-- the switch ARL feeds it. A socket that cannot be named leaves it out,
 	-- and the controller passes over that entry.
 	local lldp_table = {}
+	local uplink_peer_ip = nil
 	if #lldp_nbrs > 0 then
 		local idx_by_name, name_seen, idx_by_phys = {}, {}, {}
 		for _, p in ipairs(ports) do
@@ -2259,11 +2268,18 @@ function M.build_json(st, cfg, ufhw)
 			local phys = M._switchvlan and M._switchvlan.resolve_swport(cfg, p.swport)
 			if phys then idx_by_phys[phys] = p.idx end
 		end
+		local uplink_idx = {}
+		for _, e in ipairs(port_table) do
+			if e.is_uplink and e.port_idx then uplink_idx[e.port_idx] = true end
+		end
 		for _, nbr in ipairs(lldp_nbrs) do
 			-- DSA: lldpd names the socket. swconfig: it names the CPU
 			-- netdev, and the switch's ARL says which socket the MAC is on.
 			local idx = idx_by_name[nbr.port]
 			if not idx and nbr.mac then idx = idx_by_phys[sw.arl[nbr.mac]] end
+			-- pathmon's `uplink` target. Only the neighbour on the socket
+			-- already known to be the uplink: any other would be a guess.
+			if idx and uplink_idx[idx] and nbr.mgmt_ip then uplink_peer_ip = nbr.mgmt_ip end
 			lldp_table[#lldp_table + 1] = {
 				chassis_descr   = nbr.system_desc,
 				chassis_id      = nbr.chassis_id,
@@ -2275,6 +2291,8 @@ function M.build_json(st, cfg, ufhw)
 			}
 		end
 	end
+
+	M._uplink_peer_ip = uplink_peer_ip
 
 	-- Device-level spectrum-scan status, aggregated across all radios'
 	-- cached results (see radio_table_stats loop above for the per-radio
@@ -2322,6 +2340,7 @@ function M.build_json(st, cfg, ufhw)
 		ip               = st.ip or "0.0.0.0",
 		inform_url       = st.inform_url,
 		cfgversion       = st.cfgversion,
+		cfgversion_effective = M._cfgversion_effective(st),
 		uptime           = uptime,
 		time             = os.time(),
 		-- Bare firmware version string only -- NOT model-prefixed. The
@@ -2562,6 +2581,28 @@ function M.build_json(st, cfg, ufhw)
 		-- and its shared secret goes out in the clear.
 		fw2_caps         = (dbg_caps and tonumber(dbg_caps.fw2_caps))
 			or (hs20_ok and 0x80000 or 0),
+		-- fw3_caps, the fourth firmware bitmask (a U6 Pro on 8.8.14 sends
+		-- 206). Two of its bits are honoured here (controller 10.6.111):
+		--   0x2   supportsTestAndCommit: a push made while the site tests a
+		--         configuration carries `cfgtimeout`, and the device goes
+		--         back by itself if that push cuts it off. applyguard.lua
+		--         does the going back, so the bit needs that module.
+		--   0x40  supportsPathMonitoring: the controller adds `pathmon.*`
+		--         to system_cfg and keeps the inform's `pathmon` object
+		--         (pathmon.lua).
+		-- Not claimed: 0x8 DNS Assistance (kept out of this tree), 0x80
+		-- multicast inspection (needs a per-client packet tap on the
+		-- bridge), 0x10 (mobile broadband), 0x4 (meaning unknown).
+		fw3_caps         = (dbg_caps and tonumber(dbg_caps.fw3_caps))
+			or ((M._applyguard and 0x2 or 0) + (M._pathmon and 0x40 or 0)),
+		pathmon          = M._pathmon and M._pathmon.report() or nil,
+		-- What a U6 Pro sends, in seconds: the controller stores both on
+		-- the device (DeviceInformHandler) as how long a restart and an
+		-- upgrade take. An OpenWrt board restarts in about the same time;
+		-- a virtual upgrade is a restart of the daemon and needs far less
+		-- than the firmware's figure, which only makes the controller wait.
+		reboot_duration  = 90,
+		upgrade_duration = 120,
 		-- Device-level (not per-radio -- see radio_table_stats above)
 		-- Device-level Experience: the VAP scores weighted by their client
 		-- counts (calc_ap_satisfaction, see satisfaction.lua). The controller
@@ -4671,6 +4712,9 @@ local KNOWN_TOP_FIELDS = {
 	            live_update = true},
 	setparam = {_type = true, mgmt_cfg = true, system_cfg = true,
 	            server_time_in_utc = true, include_blocks = true, cfgversion = true,
+	            -- Test and commit: how long this push is on trial
+	            -- (_applyguard_begin).
+	            cfgtimeout = true,
 	            -- Both read by the setparam branch (the ledger counted them
 	            -- 50 times on each lab AP before 2026-11-13): the cadence,
 	            -- as on a noop, and the blocked-client list.
@@ -4791,6 +4835,7 @@ local RECOGNIZED_SYSTEM_CFG = {
 	-- Airtime Fairness (airtime.lua).
 	"^atf%.status$",
 	"^atf%.mode$",
+	"^pathmon%.",        -- path monitoring (pathmon.lua)
 	"^mesh%.",           -- wireless uplink: backhaul SSID/PSK/parent (backhaul.lua)
 	"^connectivity%.",   -- wireless uplink: which netdevs are uplinks (policy in backhaul.lua)
 	"^qos%.vap%.%d+%.",  -- WiFi Speed Limit
@@ -5083,8 +5128,11 @@ function M.handle_response(json_str, st, cfg)
 		if type(sys_raw) == "string" then
 			M._report_dropped_keys("system_cfg", sys_raw, RECOGNIZED_SYSTEM_CFG)
 			-- Before the first write of this push, IP settings included.
-			local ok_g, radios = pcall(M._applyguard_begin, st, cfg)
+			local trial = M._cfgtimeout(resp.cfgtimeout)
+			local ok_g, radios = pcall(M._applyguard_begin, st, cfg, trial)
 			if ok_g then guard_radios = radios end
+			-- nil when the push has no pathmon section or turns it off.
+			if M._pathmon then st.pathmon = M._pathmon.parse(sys_raw) end
 
 			local net = M._parse_net_system_cfg(sys_raw)
 			local ip, netmask, gateway = net.ip, net.netmask, net.gateway
@@ -5433,7 +5481,8 @@ function M.handle_response(json_str, st, cfg)
 			-- stays (_applyguard_tick). Saved with the state below, so a
 			-- restart or a power cycle resumes the decision.
 			if guard_radios then
-				st.apply_guard = {at = M._time(), radios = guard_radios, cfgversion = st.cfgversion}
+				st.apply_guard = {at = M._time(), radios = guard_radios, cfgversion = st.cfgversion,
+					window = trial, trial = trial ~= nil or nil}
 			end
 		end
 
@@ -6659,6 +6708,8 @@ function M._forget_controller(prev, cfg)
 	-- Nor does it receive this AP's log any more: the forwarder stopped, the
 	-- board's own syslog server (if it had one) back in UCI.
 	if M._remotelog then pcall(M._remotelog.sync, nil) end
+	-- Nor is anybody reading its path measurements.
+	if M._pathmon then pcall(M._pathmon.stop) end
 	-- Its device login goes with it. `prev`, because the reset state has no
 	-- ledger: the accounts would otherwise outlive the controller that
 	-- asked for them, hash and all.
@@ -7189,8 +7240,12 @@ end
 -- take a new copy: the copy on disk is the last configuration that was
 -- confirmed to work, and the unconfirmed one must never replace it. The
 -- window simply starts again, against the same radios.
-function M._applyguard_begin(st, cfg)
-	if not M._applyguard_enabled(cfg) then return nil end
+--
+-- `trial` is the push's `cfgtimeout` in seconds (the controller's Test and
+-- commit, fw3_caps 0x2): such a push is guarded whatever conf.lua says, and
+-- its window is the controller's, not this tree's.
+function M._applyguard_begin(st, cfg, trial)
+	if not (M._applyguard_enabled(cfg) or (trial and M._applyguard)) then return nil end
 	local pending = type(st.apply_guard) == "table" and M._applyguard.have_snapshot()
 	if pending then
 		return type(st.apply_guard.radios) == "table" and st.apply_guard.radios or {}
@@ -7209,7 +7264,7 @@ M._exit = os.exit
 function M._applyguard_tick(st, cfg)
 	local g = st.apply_guard
 	if type(g) ~= "table" or not M._applyguard then return nil end
-	if not M._applyguard_enabled(cfg) then
+	if not (M._applyguard_enabled(cfg) or g.trial) then
 		-- Switched off since: the push stands, the copy goes.
 		st.apply_guard = nil
 		M._applyguard.discard()
@@ -7237,9 +7292,12 @@ function M._applyguard_tick(st, cfg)
 	local restored = M._applyguard.restore(M._state._state_file, function(old)
 		local ok_d, t = pcall(cjson.decode, old or "")
 		if not ok_d or type(t) ~= "table" then return false end
+		local running = t.cfgversion
 		t.cfgversion  = undone
 		t.apply_guard = nil
-		t.rollback    = {at = now, cfgversion = undone, reason = why}
+		-- `effective` is the configuration that is running again: the
+		-- copy's own cfgversion, sent as cfgversion_effective.
+		t.rollback    = {at = now, cfgversion = undone, reason = why, effective = running}
 		-- Through state.save, not a plain write: it keeps state.json's mode
 		-- and the bootstrap account's group.
 		M._state.save(t)
@@ -7257,6 +7315,54 @@ function M._applyguard_tick(st, cfg)
 	pcall(M._write_status, st, {rollback = now, rollback_msg = why})
 	M._exit(1)
 	return "rollback"
+end
+
+-- A setparam's `cfgtimeout` as seconds, or nil. The controller sends 300
+-- (10.6.111) to a device with fw3_caps 0x2 while the site is testing a
+-- configuration: it expects the device to return to its previous
+-- configuration by itself if the test one cuts it off, and rolls the site
+-- back with an ordinary push if nobody commits in time. Held to a range so a
+-- forged value can neither undo a push at once nor keep the copy for ever.
+function M._cfgtimeout(v)
+	v = tonumber(v)
+	if not v or v <= 0 then return nil end
+	return math.max(60, math.min(3600, math.floor(v)))
+end
+
+-- The cfgversion of the configuration that is running. It is the reported
+-- one except after a rollback, where `cfgversion` is deliberately the undone
+-- push's (applyguard.lua says why) and this field is what owns up to it: the
+-- controller compares the two and records whether the last configuration
+-- was applied (setLastConfigAppliedSuccessfully).
+function M._cfgversion_effective(st)
+	local r = st.rollback
+	if type(r) == "table" and r.cfgversion == st.cfgversion and type(r.effective) == "string" then
+		return r.effective
+	end
+	return st.cfgversion
+end
+
+-- ─── Path monitoring (pathmon.lua) ───────────────────────────────────────────
+
+-- The address of the device at the other end of the uplink cable, from its
+-- LLDP management address; build_json sets it on every pass. nil when the
+-- uplink socket is not known, the neighbour sends no IPv4 management
+-- address, or the uplink is wireless.
+M._uplink_peer_ip = nil
+
+function M._pathmon_tick(st, cfg)
+	if not M._pathmon then return nil end
+	if type(st.pathmon) ~= "table" or not st.adopted then
+		M._pathmon.stop()
+		return nil
+	end
+	local period = M._controller_interval or 10
+	return M._pathmon.tick(st.pathmon, function(t)
+		if t.type == "gateway" then
+			return M._sysinfo.default_gateway_ip and M._sysinfo.default_gateway_ip() or nil
+		end
+		return M._uplink_peer_ip
+	end, M._time(), period)
 end
 
 -- ─── Remote Logging (remotelog.lua) ──────────────────────────────────────────
@@ -8882,6 +8988,7 @@ function M._tick(st, cfg, ufhw, ctx)
 	pcall(M._remotelog_resync, st, cfg)
 	-- Not pcall'd away silently: a rollback ends the process on purpose.
 	pcall(M._nrlist_tick, st, cfg)
+	pcall(M._pathmon_tick, st, cfg)
 	local ok_ag, err_ag = pcall(M._applyguard_tick, st, cfg)
 	if not ok_ag then io.stderr:write("inform: applyguard: " .. tostring(err_ag) .. "\n") end
 	pcall(M._backhaul_tick, st, cfg)

@@ -3003,6 +3003,59 @@ add them (`fw_caps` and `scan_radio_caps2` in its result), and must only while i
 the session; `inform.lua` ORs them in after its own masks. An unhandled `build-ssh-session`
 still lands in the ledger, as before.
 
+## `fw3_caps`: path monitoring and test-and-commit, and three fields beside them, 2027-01-01
+
+From a sweep of controller 10.6.111's device manager against a genuine U6 Pro's `mca-dump`
+(udeco, firmware 8.8.14). The U6 Pro sends `fw3_caps` 206 (`0xCE`); openUF sent no such field.
+**Nothing in this section has run against a controller.** The suite and the decompile are the
+evidence, and the console here is 11.2.51, newer than the decompile.
+
+| `fw3_caps` bit | Controller's name | Claimed | What it changes |
+|---|---|---|---|
+| `0x2` | `supportsTestAndCommit` | yes, with `applyguard.lua` loaded | a `setparam` built while the site tests a configuration carries `cfgtimeout` (300) |
+| `0x4` | not found in 10.6.111 | no | unknown |
+| `0x8` | `supportsDnsAssistance` | no | kept out of this tree |
+| `0x10` | `supportsMbbCsm` | no | mobile broadband |
+| `0x40` | `supportsPathMonitoring` | yes | `pathmon.*` is added to `system_cfg`; the inform's `pathmon` object is stored on the device |
+| `0x80` | `supportsMulticastInspect` | no | the inform's per-client `multicast` block is kept; needs a per-client packet tap on the bridge |
+
+**Path monitoring** (`pathmon.lua`). Pushed: `pathmon.status=enabled`, `interval=5`,
+`timeout=1000`, `ema_samples=60`, `size=56`, `target.1.type=gateway`, `target.2.type=uplink`.
+Reported: `{interval, ema_samples, targets[]}`, each target `{type, family, state, resolved,
+latency_us, latency_us_ema, jitter_us, jitter_us_ema, loss_pcm_ema, samples, last_update_ts}`
+(the U6 Pro's shape). The controller keeps the object whole and drops its copy when an inform
+has none. openUF measures with detached batches of busybox `ping`, two echoes per target in a
+10 s heartbeat. Inferred, not confirmed: `loss_pcm_ema` as per cent mille (the capture only
+has 0), `unreachable` after three lost echoes in a row, and the averaging weights. The `uplink`
+target is the LLDP neighbour on the uplink socket, by its IPv4 management address; with none
+(an unknown socket, a wireless uplink) the row stays `pending`. The U6 Pro also sends an IPv6
+gateway row; openUF sends IPv4 rows only. Where the web UI shows any of it is not known.
+
+**Test and commit.** The controller rolls a test configuration back itself, with an ordinary
+push, when nobody commits it in time (`Test configuration[{}] was not committed during testing
+time period. Rolling back to previous configuration`). `cfgtimeout` covers the case it cannot:
+the test configuration cut the device off. openUF's rule: a push with `cfgtimeout` is guarded
+by `applyguard.lua` whatever `apply_rollback` says, with the controller's seconds as the
+window (held to 60..3600). An answered inform after the push with the radios up ends the trial
+in the push's favour; none for the whole window restores the copy and restarts the daemon.
+What the device-side commit signal is on a real AP is **not known**; this rule is right both
+if the commit is a further push and if it is silent.
+
+**`cfgversion_effective`.** The controller compares it with `cfgversion` and records the
+result (`setLastConfigAppliedSuccessfully`). openUF sends the reported version, except after a
+rollback, where `cfgversion` stays the undone push's on purpose and this field carries the
+version of the configuration that is running again. That makes the rollback visible to the
+controller for the first time; what it does with a mismatch beyond recording it is not known.
+
+**`reboot_duration` (90) and `upgrade_duration` (120)**: the U6 Pro's values, stored per device.
+
+**`ipv6_addresses`** per client: from `ip -6 neigh show`, so only the addresses the AP's own
+neighbour table learnt (AP2, 2027-01-01: 10 rows with four clients connected).
+
+Already covered, found by the same sweep: every AP command of the device manager is handled,
+and the `inform-notif` handlers read nothing `assoctrack.lua` does not send except
+`radius_auth_status`.
+
 ## Feature matrix
 
 Every controller-UI control exercised against a live openUF device. "Confirmed" means driven

@@ -28,6 +28,11 @@
 	     path rebuilds every piece of kernel state from the restored files --
 	     the one path that is already known to do that completely.
 
+	A push that carries the controller's `cfgtimeout` (Test and commit,
+	fw3_caps 0x2) is guarded the same way whatever the option says, with
+	that many seconds as the window: the controller expects a device its
+	test configuration cut off to go back by itself.
+
 	After a rollback the device reports the cfgversion of the push it undid.
 	That is deliberate and it is a lie the log, /tmp/openuf-status and
 	`st.rollback` all own up to: reporting the old one makes the controller
@@ -220,7 +225,7 @@ end
 
 -- ─── The verdict ─────────────────────────────────────────────────────────────
 
--- guard = {at, radios, cfgversion}; last_ok = epoch of the last inform the
+-- guard = {at, radios, cfgversion[, window]}; last_ok = epoch of the last inform the
 -- controller answered; state = radio_state(). Returns
 --   "pending"
 --   "confirmed"
@@ -231,7 +236,8 @@ function M.verdict(guard, now, last_ok, state)
 	local answered = (tonumber(last_ok) or 0) > (guard.at or 0)
 	local down = M.radios_down(guard.radios, state)
 	if answered and #down == 0 then return "confirmed" end
-	if age < M.WINDOW then return "pending" end
+	-- A push on trial (the controller's cfgtimeout) brings its own window.
+	if age < (tonumber(guard.window) or M.WINDOW) then return "pending" end
 	local why = {}
 	if not answered then why[#why + 1] = "no answer from the controller since the push" end
 	if #down > 0 then why[#why + 1] = "radio(s) not back up: " .. table.concat(down, " ") end

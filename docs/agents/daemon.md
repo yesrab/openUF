@@ -84,6 +84,18 @@ Wireless provisioning is in [wireless.md](wireless.md); VLANs and the switch in
     read at the TOP of the setparam branch (`trusted_response`), before the response can adopt
     the device; never move that read below the mgmt_cfg parse. Only names in
     `st.device_logins` are ever changed; `_forget_controller` needs `prev` for that ledger.
+- **A push with `cfgtimeout` is guarded even with `apply_rollback` off (2027-01-01).** That is
+  the controller's Test and commit (`fw3_caps` 0x2): `_applyguard_begin(st, cfg, trial)`,
+  `st.apply_guard.window`/`.trial`, and `_applyguard_tick` keeps going for a trial when the
+  option is off. `st.rollback.effective` is the restored configuration's cfgversion and goes out
+  as `cfgversion_effective`; read the copy's version BEFORE stamping the undone one over it (the
+  first version did it after, and reported the undone push as running).
+- **`pathmon.lua` never waits.** Echoes run in a detached shell that writes
+  `/tmp/openuf-pathmon.tmp` and renames it; `_pathmon_tick` folds a finished file and starts
+  the next batch. Do not turn it into a `ping` inside the loop: an unreachable gateway would
+  cost every heartbeat its timeout. `st.pathmon` is the parsed section (nil = off) and is
+  replaced by every `system_cfg`; the `uplink` target's address is `M._uplink_peer_ip`, which
+  `build_json` sets from the LLDP neighbour on the uplink socket, one heartbeat behind.
 - **The guest portal is upstream's code at upstream's head, and it is in three places.**
   `guestportal.lua` (the nft tables `bridge openuf_guest` + the HTTP redirector + the walled
   garden's parser and resolver), the `_guest_*` section of `inform.lua`, and `_idle`, which now

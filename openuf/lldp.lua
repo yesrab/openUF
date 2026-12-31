@@ -101,6 +101,18 @@ function M._neighbors_uncached()
 end
 
 -- One json0 interface entry: the local port and the neighbour heard on it.
+-- The neighbour's IPv4 management address. lldpd prints one address as a
+-- string and several as a list, IPv6 ones among them.
+local function mgmt_ipv4(v)
+	if type(v) == "string" then v = {v} end
+	if type(v) ~= "table" then return nil end
+	for _, a in ipairs(v) do
+		if type(a) == "table" then a = a.value end
+		if type(a) == "string" and a:match("^%d+%.%d+%.%d+%.%d+$") then return a end
+	end
+	return nil
+end
+
 function M._parse_neighbor(iface)
 	local chassis = first(iface.chassis)
 	local port    = first(iface.port)
@@ -120,6 +132,7 @@ function M._parse_neighbor(iface)
 		port_descr   = value(port.descr),
 		system_name  = value(chassis.name),
 		system_desc  = value(chassis.descr),
+		mgmt_ip      = mgmt_ipv4(chassis["mgmt-ip"]),
 		capabilities = caps,
 	}
 end

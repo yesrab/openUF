@@ -2281,6 +2281,17 @@ return {
 		end
 	},
 	{
+		name = "inform json: fw3_caps claims test-and-commit and path monitoring, with the fields a U6 Pro sends beside them",
+		fn = function()
+			local d = build()
+			assert_eq(d.fw3_caps, 0x42, "0x2 (applyguard does the going back) + 0x40 (pathmon.lua)")
+			assert_eq(d.cfgversion_effective, d.cfgversion, "what runs is what is reported")
+			assert_eq(d.reboot_duration, 90, "seconds, the firmware's figure")
+			assert_eq(d.upgrade_duration, 120, "likewise")
+			assert_nil(d.pathmon, "no pathmon object until the controller asks for one")
+		end
+	},
+	{
 		name = "inform json: a Hotspot-2.0-capable hostapd adds fw_caps 0x800000 and fw2_caps 0x80000",
 		fn = function()
 			-- supportHotspot2() is hasFirmwareCapability(0x800000) and
