@@ -32,14 +32,14 @@ return baseclass.extend({
 
 	render: function(s) {
 		if (!s)
-			return E('em', {}, _('openUF is not answering.'));
+			return E('em', {}, _('openUF isn\'t answering.'));
 		const st = s.state || {}, h = s.health || {}, mm = s.modelmap || {}, id = s.identity || {};
 		let adoption;
 		const wpad = (s.deps || {}).wpad || {};
 		if (wpad.full === false)
 			adoption = E('span', { 'class': 'label danger' }, _('not running: hostapd is a basic build, see Services → openUF'));
 		else if (!s.service || !s.service.running)
-			adoption = E('span', { 'class': 'label danger' }, _('openUF is not running'));
+			adoption = E('span', { 'class': 'label danger' }, _('openUF isn\'t running'));
 		else if (s.config_error)
 			adoption = E('span', { 'class': 'label danger' }, _('configuration error, see Services → openUF'));
 		else

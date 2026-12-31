@@ -193,7 +193,7 @@
 			pill.className = 'status-pill bad';
 			label.textContent = 'Not running';
 			title.textContent = 'The UniFi agent is stopped';
-			lead.textContent = 'This access point is not talking to a UniFi controller right now. Sign in under Local Settings to restart it.';
+			lead.textContent = 'This access point isn\'t talking to a UniFi controller right now. Sign in under Local Settings to restart it.';
 			actions.append(h('button', { class: 'btn', onclick: () => selectTab('settings', true) }, 'Local Settings'));
 		} else if (p.adopted) {
 			app.classList.add('state-ok');
@@ -211,14 +211,14 @@
 			pill.className = 'status-pill warn';
 			label.textContent = 'Ready for adoption';
 			title.textContent = 'Waiting to be adopted';
-			lead.textContent = 'Open UniFi Network and adopt this device' + (presented ? ' — it appears there as a ' + presented : '') + '. Its settings will then be managed from the controller.';
+			lead.textContent = 'Open UniFi Network and adopt this device' + (presented ? ', which appears there as a ' + presented : '') + '. After that you manage its settings from the controller.';
 			if (url) actions.append(h('a', { class: 'btn primary', href: url, target: '_blank', rel: 'noopener', html: 'Open UniFi Network ' + ICON.external }));
 			actions.append(h('button', { class: 'btn', onclick: () => selectTab('settings', true) }, 'Set controller address'));
 		}
 
 		const contact = p.last_contact ? ago(p.now, p.last_contact) : null;
 		fill($('#facts'), 
-			fact('Device', p.model || p.board || 'Unknown', { sub: presented ? 'Presented as ' + presented : null }),
+			fact('Device', p.model || p.board || 'Unknown', { sub: presented ? 'Appears as ' + presented : null }),
 			fact('MAC address', p.mac ? p.mac.toUpperCase() : 'Unknown', { mono: true }),
 			fact('IP address', location.hostname, { mono: true }),
 			(ctl && ctl.host !== 'unifi')
@@ -280,7 +280,7 @@
 					renderSession();
 					renderSettings();
 				} catch (ex) {
-					err.textContent = 'That password is not correct.';
+					err.textContent = 'That password isn\'t correct.';
 					pw.classList.add('invalid');
 					pw.select();
 					btn.disabled = false;
@@ -457,7 +457,7 @@
 					onclick: () => dialog({
 						icon: ICON.info,
 						title: 'Forget the controller?',
-						body: ['This access point will drop its adoption and the configuration the controller pushed, and wait to be adopted again.', 'The controller will show it as offline until you forget it there too.'],
+						body: ['This access point will drop its adoption and the configuration the controller sent, and wait to be adopted again.', 'The controller will show it as offline until you forget it there too.'],
 						actions: [{ label: 'Cancel' }, { label: 'Forget controller', class: 'danger solid', run: () => exec('/usr/bin/openuf', ['reset-inform'], 'Adoption reset.') }]
 					})
 				}, 'Forget controller'))
@@ -466,16 +466,16 @@
 		const idLocked = adopted;
 		groups.push(h('div', { class: 'group card' },
 			h('div', { class: 'group-title' }, 'Device'),
-			idLocked ? h('div', { class: 'notice', html: ICON.info + '<span>The hardware profile and UniFi identity are locked while the device is adopted: the controller knows it by them. Forget the controller first to change them.</span>' }) : null,
+			idLocked ? h('div', { class: 'notice', html: ICON.info + '<span>The hardware profile and UniFi model are locked while the device is adopted: the controller knows it by them. Forget the controller first to change them.</span>' }) : null,
 			row('Hardware profile', 'How openUF reads this board: its ports, radios and status light.',
 				select('modelmap', ro ? ((st.modelmap && st.modelmap.name) || 'auto') : 'auto', presetChoices(presets.modelmaps, 'Automatic' + (presets.auto ? ' (' + presets.auto + ')' : '')), idLocked || ro)),
-			row('Presented as', 'The UniFi device model the controller sees.',
+			row('UniFi model', 'The UniFi device model the controller sees.',
 				select('ufmodel', ro ? ((st.identity && st.identity.name) || 'auto') : 'auto', presetChoices(presets.ufmodels, 'Automatic (profile default)'), idLocked || ro))
 		));
 
 		groups.push(h('div', { class: 'group card' },
 			h('div', { class: 'group-title' }, 'Wireless'),
-			row('Only broadcast UniFi networks', 'Turn off wireless networks set up on this device by hand, so only the controller\'s networks are on the air.', toggle('use_only_unifi_wlan', '1', ro), { inline: true }),
+			row('Only broadcast UniFi networks', 'Turn off WiFi networks created manually on this device, so only the controller\'s networks stay active.', toggle('use_only_unifi_wlan', '1', ro), { inline: true }),
 			row('Announce on the local network', 'Let UniFi Network discover this access point without typing its address.', toggle('l2_announce', '1', ro), { inline: true })
 		));
 
