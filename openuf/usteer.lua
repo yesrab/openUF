@@ -30,6 +30,22 @@
 	an earlier version toggled 5/0, only biases load balancing (policy.c
 	below_assoc_threshold) and is inert while load_balancing_threshold is 0,
 	the default: toggling it switched nothing.
+
+	Band Steering here is a REQUEST, never a disconnection, and both knobs
+	that decide that are written rather than left to the daemon. usteer
+	2026.12.16 (OpenWrt 25.12.7) gained `aggressiveness` with a default of 3:
+	its band-steering request then carries "disassociation imminent" and a
+	10 s timer, and hostapd disconnects the client when the timer runs out,
+	whether or not it can or wants to use 5 GHz. The same release cut the
+	default interval from 120 s to 30 s. Live on AP1, 2026-12-29/30: one
+	client that only ever used 2.4 GHz, at -42 to -57 dBm, was disconnected 40
+	times in 39 hours and took up to 79 s to get back through SAE each time.
+	A UniFi AP's band steering never disconnects anyone (no2ghz_oui is a
+	probe-response nudge), so openUF writes aggressiveness 1 -- a plain BSS
+	Transition request, which is what the older daemon sent and what the
+	hardware validation saw steer a client -- and the old 120 s interval.
+	An older usteer does not know the option and its init script does not
+	pass it on, so writing it there changes nothing.
 ]]--
 
 local M = {}
@@ -44,7 +60,15 @@ M._run_cmd = os.execute
 -- wants a value for it and deleted when it wants none, so the daemon falls
 -- back to its own default. band_steering_threshold is listed only so that a
 -- value an earlier openUF wrote gets removed.
-M.OWNED_OPTIONS = {"band_steering_interval", "band_steering_threshold"}
+M.OWNED_OPTIONS = {"band_steering_interval", "band_steering_threshold", "aggressiveness"}
+
+-- ms between band-steering rounds: usteer's default until 2026.12.16, and the
+-- one the hardware validation ran with (PROTOCOL-VALIDATION.md, #25).
+M.STEER_INTERVAL_MS = "120000"
+-- 1 = BSS Transition request only; 2 and up add "disassociation imminent",
+-- 3 a timer hostapd acts on, 4 a forced disassociation (usteer's own config
+-- example). See the header for what 3, the daemon's default, did.
+M.AGGRESSIVENESS = "1"
 
 local function get_uci()
 	if M._uci then return M._uci end
@@ -70,9 +94,13 @@ function M.set_enabled(enabled, cfg, roam_assist)
 	local cursor = uci.cursor()
 	local network = (cfg and cfg.net and cfg.net.lan_name) or "lan"
 	local run = (enabled or roam_assist) and "1" or "0"
-	-- nil = delete: the daemon's own default interval is the one that
-	-- steered a real client on hardware (PROTOCOL-VALIDATION.md, #25).
-	local want = {band_steering_interval = (not enabled) and "0" or nil}
+	-- Both written, not left to the daemon: its defaults changed under us
+	-- once already (see the header). Nothing is written for a daemon openUF
+	-- is stopping.
+	local want = {
+		band_steering_interval = (not enabled) and "0" or M.STEER_INTERVAL_MS,
+		aggressiveness = (run == "1") and M.AGGRESSIVENESS or nil,
+	}
 
 	-- No-op discipline (same hazard class as switchvlan's reload guard):
 	-- this runs on EVERY WiFi setparam, and unconditionally committing +

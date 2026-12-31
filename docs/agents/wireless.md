@@ -12,6 +12,12 @@ WLAN or a radio (`usteer`, `roamassist`, `shaper`, `minrssi`, `loadbalance`, `wl
   cover all of them; `get_ifname_for_vap` (singular) is only for something that addresses the
   hostapd BSS itself. A station seen on a VLAN netdev is kicked or BTM-requested through its
   BSS (`bss_ifname`), which is the only place hostapd listens.
+- **Never leave a usteer option that can disconnect a client to the daemon's default.**
+  usteer 2026.12.16 (OpenWrt 25.12.7) added `aggressiveness`, default 3: its band-steering
+  request became "disassociation imminent" with a timer hostapd enforces, every 30 s instead
+  of 120. A 2.4 GHz-only client on AP1 was thrown off 40 times in 39 hours (2026-12-29/30).
+  `usteer.lua` writes `aggressiveness 1` and `band_steering_interval 120000` whenever it runs
+  the daemon; a new usteer release is a reason to diff `main.c`'s defaults.
 - **Roaming Assistant and Band Steering share usteer but not its decision.** `usteer.lua`
   writes `band_steering_interval` (0 = off; the daemon default steers) and never the inert
   `band_steering_threshold`; `roamassist.lua` reads usteer's cross-AP table and sends its own
