@@ -70,6 +70,7 @@ return {
 				assert_true(ok, "set_enabled returns true")
 				local s = db.usteer["local"]
 				assert_eq(s.band_steering_interval, "0", "band steering off")
+				assert_nil(s.aggressiveness, "nothing written for a stopped daemon")
 				assert_eq(s.network, "lan", "defaults network to lan without cfg")
 				assert_true(cmds_contain(cmds, "usteer stop"), "stops the daemon")
 				assert_true(cmds_contain(cmds, "usteer disable"), "disables the daemon")
@@ -77,16 +78,18 @@ return {
 		end
 	},
 	{
-		name = "usteer: set_enabled(true) runs the daemon at its default steering interval",
+		name = "usteer: set_enabled(true) steers by request only, at the validated interval",
 		fn = function()
 			with_usteer(function(db, cmds)
 				local ok = usteer.set_enabled(true, nil)
 				assert_true(ok, "set_enabled returns true")
 				local s = db.usteer["local"]
-				-- Unset, not a number of our own: usteer's default interval
-				-- is the one that steered a real client (band_steering.c;
-				-- 0 is the only value that disables it).
-				assert_nil(s.band_steering_interval, "daemon default interval")
+				-- Written, not left to the daemon: usteer 2026.12.16 cut its
+				-- default to 30 s and made the request a disconnection
+				-- (aggressiveness 3), which threw a 2.4 GHz-only client off
+				-- AP1 forty times in 39 hours.
+				assert_eq(s.band_steering_interval, "120000", "the interval validated on hardware")
+				assert_eq(s.aggressiveness, "1", "a BSS Transition request, never a disconnection")
 				assert_nil(s.band_steering_threshold, "inert threshold not written")
 				assert_true(cmds_contain(cmds, "usteer enable"), "enables the daemon")
 				assert_true(cmds_contain(cmds, "usteer restart"), "restarts the daemon")
@@ -124,6 +127,7 @@ return {
 				-- The daemon default steers, so running usteer for Roaming
 				-- Assistant without this would band-steer too.
 				assert_eq(s.band_steering_interval, "0", "no band steering")
+				assert_eq(s.aggressiveness, "1", "and usteer never disconnects on its own")
 				assert_eq(s.openuf_active, "1", "stamped as running")
 				assert_true(cmds_contain(cmds, "usteer restart"), "daemon started")
 				assert_false(cmds_contain(cmds, "usteer stop"), "not stopped")
