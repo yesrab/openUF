@@ -194,13 +194,15 @@ at startup. `install.sh uninstall` still removes both.
   `/etc/openuf/plugins` and adds the `plugins.enabled` line, then restarts openUF once, only
   when something was placed. `--remove` is CLI only (not in the ACL).
 - `OPENUF_AIRVIEW_ROOT` moves every path under a scratch root and `OPENUF_AIRVIEW_FILE` hands
-  in a package file: the tests use both with a stub `apk`. Run on the test VM on
-  2027-01-01 as far as it can go without a release: `--status`, and `--install` ending in
-  "release v0.1.0 ... was not found on GitHub". **No release of the plugin project exists
-  yet**, so a real download and package install have never run. That first VM run blamed
-  "no connection to github.com" for the missing release (the API's 404 was ignored and the
-  second route timed out); an HTTP error from the API now ends the install with the true
-  reason.
+  in a package file: the tests use both with a stub `apk`, and one test stubs `uclient-fetch`
+  to prove the package and checksum come from the API addresses in the release's JSON.
+- **Run for real on the test VM on 2027-01-01** (25.12.6, aarch64_generic): release v0.1.0
+  fetched, checksum compared, `apk add` (it pulled in `libstdcpp6`), plugin placed and
+  enabled, openUF restarted; `openuf-rtc` then wrote an offer. Two faults that run found:
+  a missing release was blamed on "no connection to github.com" (the API's 404 was ignored
+  and the second route timed out), and `asset_api_url` returned nothing because
+  `lua -e CODE file` runs the file as a script, which left only the github.com route. Not
+  run on either AP.
 
 ## Changing `openuf-roaming.sh` (`openuf roaming`, the LuCI "Install rrb-unifi" button)
 
