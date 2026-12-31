@@ -172,8 +172,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Branch snapshot SDK images track each release branch; pin to a
-          # point release (e.g. x86_64-24.10.4) once one is known good.
+          # Point-release SDK images, not <branch>-SNAPSHOT. A point-release
+          # image has the SDK inside it (about 780 MB, pulled from ghcr.io); a
+          # snapshot image is half the size and downloads the SDK from
+          # downloads.cdn.openwrt.org when the job starts. That download took
+          # 86 seconds in one run on 2026-12-31 and 17 minutes in another the
+          # same hour, and the release run of that day needed 57 and 66
+          # minutes for its two jobs. The packages are PKGARCH:=all, so the
+          # point release they are built with does not limit where they
+          # install. These are the newest tags on 2026-12-31; a newer one is
+          # a one-line change here and in packages.yml, which tries it on the
+          # pull request.
           # Two jobs per SDK, because of what `make package/<name>/compile`
           # does first: it compiles everything the package names in DEPENDS,
           # in case the package links against it. These link nothing --
@@ -196,10 +205,10 @@ jobs:
           # for "do not build this", does not work: 25.12 refuses an
           # unversioned one, and a versioned one is not met by a package that
           # only PROVIDES the name, as nftables is.)
-          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
-          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
-          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
-          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-24.10.8, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-24.10.8, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-25.12.7, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-25.12.7, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
     steps:
       - uses: actions/checkout@v4
         with:

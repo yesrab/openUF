@@ -282,8 +282,9 @@ script is syntax-checked in `verify`).
    the Makefile either way: `tools/pkg-depends.sh` reads each built package and fails the run
    if a name from `tools/makefile-depends.sh` is missing. `EXTRA_DEPENDS` is not the answer:
    25.12 rejects an unversioned one, and a versioned one is not met by a package that only
-   PROVIDES the name. The other slow part is not ours: a snapshot SDK image downloads the SDK
-   from OpenWrt's CDN on every run, 2 minutes on a good day and 17 on 2026-12-31.
+   PROVIDES the name. The SDK images are point releases (`x86_64-24.10.8`, `x86_64-25.12.7`),
+   which carry the SDK inside; a `-SNAPSHOT` image downloads it from OpenWrt's CDN on every
+   run, which took 86 seconds in one run and 17 minutes in another on 2026-12-31.
    `.github/workflows/packages.yml` runs the same build on a pull request that touches the
    packaging, against the newest release's archive, publishing nothing.
 3. **publish**: attach the `.ipk`, `.apk` and the source archive to the release.

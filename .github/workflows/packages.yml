@@ -34,10 +34,10 @@ jobs:
       matrix:
         include:
           # As release.yml, which says why there are two jobs per SDK.
-          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
-          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
-          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
-          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-24.10.8, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-24.10.8, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-25.12.7, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-25.12.7, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
     steps:
       - uses: actions/checkout@v4
       - name: Point the Makefiles at the newest release's archive
