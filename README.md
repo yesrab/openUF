@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="package/luci-theme-halo/htdocs/luci-static/halo/logo.svg" width="72" alt="">
+  <img src="docs/logo.svg" width="72" alt="">
 </p>
 
 <h1 align="center">openUF</h1>
@@ -65,6 +65,10 @@ The few settings that stay on the device, behind the root password:
   plugin, which speaks UniFi's 802.11r key exchange, so phones move between openUF and real
   UniFi access points without a reconnect. Plugins are the way to add such recipes
   ([PLUGINS.md](PLUGINS.md)).
+- **Spectrum Analyzer (experimental, separate plugin).** UniFi Network 11.2's Spectrum
+  Analyzer is served by the `openuf-airview` plugin and its WebRTC helper, which the
+  installer and LuCI can add. It needs a spectrum reader for the radio's driver, and none
+  exists yet: today it installs and offers nothing to the controller.
 - **WPA-Enterprise, RADIUS MAC authentication, Hotspot 2.0, MAC-based VLANs, DFS radar
   reports and the site's auto-channel limits.** Adopted from upstream in November 2026 with
   their evidence; not yet exercised on this tree's own access points.
@@ -74,7 +78,7 @@ The few settings that stay on the device, behind the root password:
   wireless uplink to another openUF AP when the cable is out.
 - **A device page instead of LuCI's login.** Like a Ubiquiti device, the AP's address shows
   its status and sends you to the controller; LuCI stays one hidden step away, with a
-  dashboard and the matching Halo theme.
+  dashboard as its landing page.
 - **Pure Lua, no toolchain.** One command installs it on OpenWrt 24.10 or 25.12, as packages
   or as files, with upgrades in place.
 
@@ -119,8 +123,8 @@ The guided installer identifies the board, asks the few things it cannot know, a
 the rest in an order that never leaves the device unreachable:
 
 1. **Interview.** Every question first. The default installs the `openuf` and
-   `luci-app-openuf` packages from the latest release, plus the Halo theme where there is
-   room; `--headless` installs the daemon alone.
+   `luci-app-openuf` packages from the latest release; `--headless` installs the daemon
+   alone.
 2. **Access-point conversion.** The router role goes: no WAN, the WAN socket joins the LAN,
    DHCP server and firewall off. Everything is left installed and is one command to undo.
 3. **Hardware profile**, **controller address** and the **adoption account**, which locks
@@ -214,4 +218,4 @@ Built on [OpenWrt](https://openwrt.org/) and [LuCI](https://github.com/openwrt/l
 ## License
 
 [GPL-3.0-or-later](LICENSE). [NOTICE](NOTICE) lists the copyright holders and preserves the
-MIT notice of the original openUF. `luci-theme-halo` is Apache-2.0.
+MIT notice of the original openUF.

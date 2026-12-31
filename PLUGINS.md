@@ -57,11 +57,58 @@ option is in `extra` and before it is written**. It runs for every WLAN, so chec
   `encryption`, `network`, `key` and every `openuf_*` stamp are reserved to openUF.
 - Plugins run in the order they are listed; a later one sees an earlier one's edits.
 - Capability bits (`wifi_caps` and friends) and the inform payload are not editable through
-  this hook: a plugin must never claim what the device cannot honour.
+  `vap_options`: a plugin must never claim what the device cannot honour. A plugin that brings
+  the device half of a controller feature has the two callbacks below instead.
 - A plugin is loaded once per process: after editing it, `/etc/init.d/openuf restart`.
 - **A UCI option must exist in the consumer.** Unknown options are stored and silently dropped.
   Check `/usr/share/schema/wireless.*.json` and `/usr/share/ucode/wifi/` on the device, and read
   the result back (`/var/run/hostapd-phy*.conf`), not just the UCI.
+
+## Controller commands and the inform payload
+
+Two optional callbacks, this tree's own since 2027-01-01. They are additive under `api = 1`:
+a plugin that has them still loads on an openUF without them (they are just never called), so
+keep a `vap_options`, an empty one if need be, because every loader requires it. Detect them
+with `/opt/openuf/plugins.lua` containing `function M.inform`.
+
+They are for a controller function whose device half is a separate program. The first user is
+the Spectrum Analyzer: the controller only brokers a WebRTC session between the browser and the
+access point, and the program that speaks WebRTC comes with the plugin.
+
+```lua
+return {
+    name = "myplugin", api = 1,
+    vap_options = function() end,
+    cmd = function(name, msg, ctx)
+        if name ~= "build-ssh-session" then return false end
+        -- start the session msg.uuid ...
+        return true                 -- taken: openUF does not ledger it as unhandled
+    end,
+    inform = function(ctx)
+        return {
+            fw_caps = 0x4,                          -- bits OR'ed into fw_caps
+            scan_radio_caps2 = {radio1 = 0x40},     -- by radio name, see ctx.radios
+            fields = {ssh_session_table = {}},      -- extra top-level payload fields
+        }
+    end,
+}
+```
+
+| Callback | When | Contract |
+|---|---|---|
+| `cmd(name, msg, ctx)` | A controller `cmd` no built-in handler takes. | `msg` is a copy of the whole decoded message. Return `true` if it was yours; anything else passes it to the next plugin and finally to the unhandled ledger. A plugin cannot shadow a command openUF handles. Return quickly: the inform loop waits. |
+| `inform(ctx)` | Every inform payload, once a heartbeat (once a second while the controller watches the device). | Return `nil` or a table with any of `fields`, `fw_caps`, `scan_radio_caps2`. Must be cheap: read a state file, do not run a scan. |
+
+- `ctx` here is `{log, read_file, util}` as above, and in `inform` also `ctx.radios`: the radios
+  with a live interface, `{name = "radio1", radio = "na", ifname = "phy1-ap0"}` each.
+- `fields` adds top-level payload members only. A key openUF already reports is kept as openUF
+  set it, and between plugins the first one wins. Values must be JSON (no functions, no NaN).
+- `fw_caps` is a mask below 2^31. `scan_radio_caps2` ORs into `radio_caps2` of that radio's
+  `scan_radio_table` entry; a name that is not one of this device's radios is dropped.
+- A result with one bad member is dropped whole, with a log line, and the inform goes on.
+- **Claim a bit only while the thing behind it works.** The controller shows UI for a claimed
+  bit and sends commands for it; a plugin whose helper is missing or has died must return no
+  bits, so the feature disappears instead of failing. This is the same rule openUF follows.
 
 ## Enabling, disabling, uninstalling
 

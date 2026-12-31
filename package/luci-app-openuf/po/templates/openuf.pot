@@ -674,10 +674,6 @@ msgstr ""
 msgid "IP address and hostname"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/openuf/overview.js:128
-msgid "Install the Halo theme"
-msgstr ""
-
 #: htdocs/luci-static/resources/view/openuf/overview.js:126
 msgid "Install the missing packages"
 msgstr ""
@@ -1202,12 +1198,6 @@ msgid ""
 "Testing overrides are active in conf.lua (debug_caps or "
 "debug_payload_extra): the device is telling the controller it supports "
 "things it may not. Clear them when the test is done."
-msgstr ""
-
-#: htdocs/luci-static/resources/view/openuf/overview.js:207
-msgid ""
-"The Halo look for LuCI, matching the device page; installed only on devices "
-"with flash to spare"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/openuf/settings.js:421
@@ -1820,10 +1810,6 @@ msgstr ""
 msgid "not updated"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/openuf/overview.js:200
-msgid "not yet: the install button adds it"
-msgstr ""
-
 #: htdocs/luci-static/resources/view/openuf/dashboard.js:484
 msgid "now"
 msgstr ""
@@ -1913,10 +1899,6 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/openuf/overview.js:476
 msgid "see the system log"
-msgstr ""
-
-#: htdocs/luci-static/resources/view/openuf/overview.js:202
-msgid "skipped: %d KB free, needs %d KB"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/openuf/settings.js:405

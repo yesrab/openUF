@@ -85,7 +85,13 @@ credited to this repo), so diff before assuming a commit is new.
 - **Plugins are upstream's `api = 1` contract, byte for byte, and `/opt/openuf` is part of it.**
   `plugins.lua` is jonasevcik's (8287ecf + 9159efd) with two additions: the plugin list may
   come from UCI (`openuf.main list plugin`, through `uciconf.lua`) and `M.list()` feeds the LuCI
-  overview. A plugin written for upstream must run here unchanged, so do not rename `ctx`
+  overview. Since 2027-01-01 it also has two OPTIONAL callbacks upstream does not: `cmd` (a
+  controller command openUF has no handler for) and `inform` (top-level payload fields,
+  `fw_caps` bits, `radio_caps2` bits on `scan_radio_table`), added for the Spectrum Analyzer
+  plugin (PLUGINS.md, "Controller commands and the inform payload"). Both are additive: a
+  plugin without them behaves as before, `M.API` is still 1, and `vap_options` is still
+  required by the loader. A plugin's result is validated and a bad one dropped whole; a
+  plugin cannot overwrite a field openUF reports or clear a bit. A plugin written for upstream must run here unchanged, so do not rename `ctx`
   fields, change `M.API`'s line shape (`rrb-unifi-setup` reads it with `sed`), or move the
   hook away from "after every built-in option, before `wlan_add`". Upstream's `docs/PLUGINS.md`
   names `/opt/openuf/plugins.lua` as the detection path, so `/opt/openuf` is a symlink to

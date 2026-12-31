@@ -942,6 +942,9 @@ function M.build_json(st, cfg, ufhw)
 	-- 802.11k merge inputs, built on first use; see the scan_table merge.
 	local rrm_skip, rrm_site
 	local scan_radio_table  = {}
+	-- Every radio with a live interface, as the payload names it, for the
+	-- plugins' inform callback (plugins.lua, M.inform).
+	local plugin_radios     = {}
 	local derived_country   = nil  -- from the radios' UCI regdomain, below
 
 	local mac_str = st.mac or "00:00:00:00:00:00"
@@ -1314,6 +1317,8 @@ function M.build_json(st, cfg, ufhw)
 				-- which only ever reported channel utilization, never which
 				-- neighboring SSIDs/BSSIDs were actually detected. See
 				-- PROTOCOL-VALIDATION.md for the full derivation.
+				plugin_radios[#plugin_radios + 1] =
+					{name = radio.name, radio = radio.radio, ifname = ifname}
 				local ok_sc, nets = pcall(M._sysinfo.scan_table, ifname)
 				if ok_sc and nets then
 					local scan_table = {}
@@ -2654,6 +2659,50 @@ function M.build_json(st, cfg, ufhw)
 		if ok_up and type(up) == "table" and type(up.name) == "string" then
 			payload.uplink = up.name
 			if up.bssid then payload.uplink_bssid = up.bssid end
+		end
+	end
+
+	-- What the enabled plugins add (plugins.lua, M.inform): capability bits
+	-- for a feature whose device half the plugin brings, and the fields that
+	-- feature reports. Before debug_payload_extra, so the research switch
+	-- still has the last word.
+	if M._plugins and M._plugins.inform then
+		local ok_pl, add = pcall(M._plugins.inform, cfg, {radios = plugin_radios})
+		if ok_pl and type(add) == "table" then
+			if (add.fw_caps or 0) ~= 0 then
+				-- fw_caps is sent as a signed 32-bit value (see the mask
+				-- above): OR on the unsigned form, then put the sign back.
+				local u = payload.fw_caps
+				if u < 0 then u = u + 4294967296 end
+				u = M._plugins.bor(u, add.fw_caps)
+				if u >= 2147483648 then u = u - 4294967296 end
+				payload.fw_caps = u
+			end
+			for name, bits in pairs(add.scan_radio_caps2 or {}) do
+				local entry
+				for _, e in ipairs(scan_radio_table) do
+					if e.name == name then entry = e; break end
+				end
+				if not entry then
+					-- The radio's scan failed this pass, so it has no entry
+					-- yet; the capability does not depend on the scan.
+					for _, r in ipairs(plugin_radios) do
+						if r.name == name then
+							entry = {radio = r.radio, name = r.name, scan_table = arr({})}
+							scan_radio_table[#scan_radio_table + 1] = entry
+							break
+						end
+					end
+				end
+				-- A name that is no radio of this device is dropped.
+				if entry then
+					entry.radio_caps2 = M._plugins.bor(entry.radio_caps2 or 0, bits)
+				end
+			end
+			payload.scan_radio_table = arr(scan_radio_table)
+			for k, v in pairs(add.fields or {}) do
+				if payload[k] == nil then payload[k] = v end
+			end
 		end
 	end
 
@@ -5647,6 +5696,15 @@ function M.handle_response(json_str, st, cfg)
 				io.stderr:write("inform: scan_band: unknown band "
 					.. tostring(resp.band) .. " -- nothing swept\n")
 			end
+		elseif M._plugins and M._plugins.cmd
+		   and M._plugins.cmd(cmd, resp, cfg) then
+			-- A plugin took it (plugins.lua, M.cmd): the device half of
+			-- some controller functions is a program openUF does not ship
+			-- -- the Spectrum Analyzer's WebRTC session is the first
+			-- (`build-ssh-session`, `ssh-sdp-answer`, `close-ssh-session`;
+			-- PROTOCOL-VALIDATION.md, "Spectrum Analyzer"). Asked only
+			-- AFTER every built-in handler, so a plugin cannot shadow one.
+			io.stderr:write("inform: cmd " .. tostring(cmd) .. " handled by a plugin\n")
 		else
 			-- Every other cmd is a no-op here, and its WHOLE body goes to
 			-- the ledger. On 2026-09-06 AP1 received `mesh-halt`, the first

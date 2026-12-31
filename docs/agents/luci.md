@@ -1,4 +1,4 @@
-# The LuCI app, the device page and the theme: landmines
+# The LuCI app, the dashboard and the device page: landmines
 
 Part of the agent notes: [CLAUDE.md](../../CLAUDE.md) is the index and holds the hard constraints.
 
@@ -9,7 +9,8 @@ prefixes and `/etc/config/openuf` are in [installers.md](installers.md).
   `csstidy --template=highest` on every stylesheet under `htdocs`: selectors sharing declarations
   are merged across the file and `margin`/`padding` shorthands are rebuilt by splitting on spaces,
   so a `calc(-1 * …)` margin became `margin:calc(-1;` and the browser dropped every rule after it
-  (v0.2.2 on AP2, 2026-10-26: unstyled login, unusable sidebar). Both LuCI packages set
+  (v0.2.2 on AP2, 2026-10-26: the Halo theme's unstyled login and unusable sidebar, and 17 of
+  the dashboard's 143 rules gone). `luci-app-openuf` sets
   `LUCI_MINIFY_CSS:=0` before including `luci.mk`; keep it, and keep jsmin (its output was
   verified byte for byte against luci-base's `jsmin.c`). A package that renders fine from the
   tree and badly from a release is this until proven otherwise: compare the device's file with
@@ -53,3 +54,29 @@ prefixes and `/etc/config/openuf` are in [installers.md](installers.md).
   --status` read once (it touches no network), `--start` detached and `--status` polled in a
   modal. A device whose openuf package predates `openuf roaming` answers with nothing: the
   section then says to update openUF and shows no button.
+- **The overview's "Spectrum Analyzer" section** (`airviewBlock`, 2027-01-01) is `roamingBlock`
+  again for `openuf airview`: read once, `--start` detached, `--status` polled in a modal.
+  It never shows a success label for spectrum data: with the plugin's test source on it says
+  "TEST SOURCE" in a warning label, and otherwise that nothing is offered to the controller.
+  `st.supported == false` (an openUF without the plugin callbacks) hides the button. Seen in
+  the test VM on Bootstrap (2027-01-01) in its not-installed and failed-install states; the
+  installed states have not been seen, no package exists yet.
+- **There is no theme package any more: `luci-theme-halo` was discontinued on 2027-01-01, and
+  the dashboard and the device page must look right on LuCI's stock Bootstrap.** Style a new
+  page through Bootstrap's variables (`--background-color-high`, `--text-color-high`,
+  `--primary-color-high`, `--border-color-medium`...; `:root[data-darkmode="true"]` for dark)
+  with a literal last, and through LuCI's own classes (`table`, `tr`, `td`, `btn`,
+  `cbi-section`, `label`, `alert-message`): there is nothing else to lean on.
+  `dashboard.css` still names Halo's tokens (`--bg`, `--surface`, `--text`...) FIRST in each
+  chain, on purpose: a device set up before that date may still run the theme, which defines
+  none of Bootstrap's variables, and the page would fall to the light literals on its dark
+  background. Do not "tidy" them away while such devices exist. `portal.css` defines every
+  token it uses and reads nothing from LuCI.
+- **A device that has the theme keeps it until its owner runs `openuf deps --remove-theme`.**
+  No updater, installer or package script removes it, and none may delete its files or its
+  `luci.themes.*` entries without first moving `luci.main.mediaurlbase` to a theme whose
+  templates exist (`/usr/share/ucode/luci/template/themes/<name>/header.ut`): the theme's
+  uci-defaults made it LuCI's active theme, and LuCI pointed at a theme that is gone renders
+  nothing. `luci-base` brings no theme either, so `setup.sh` adds `luci-theme-bootstrap` on a
+  device that has none. The reasoning is in PACKAGING.md, "The Halo theme"; the branches are
+  in `tests/test_deps.lua`.

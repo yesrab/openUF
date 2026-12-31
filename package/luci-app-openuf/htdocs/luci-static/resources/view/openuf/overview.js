@@ -141,7 +141,7 @@ function deviceBlock(s) {
 // openUF refuses to start until a full build is there; the button below
 // runs `openuf deps --install`, which does the swap and installs whatever
 // else is missing. Rendered once, outside the polled block (see render()).
-function installButton(w, missing, th) {
+function installButton(w, missing) {
 	const swap = (w.full === false);
 	const choices = arr(w.choices);
 	const select = E('select', { 'class': 'cbi-input-select' },
@@ -149,10 +149,8 @@ function installButton(w, missing, th) {
 	let label;
 	if (swap)
 		label = missing.length ? _('Replace hostapd with the full build and install the missing packages') : _('Replace hostapd with the full build');
-	else if (missing.length)
-		label = _('Install the missing packages');
 	else
-		label = _('Install the Halo theme');
+		label = _('Install the missing packages');
 	const btn = E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': function() {
 		const chosen = swap ? select.value : null;
 		ui.showModal(label, [
@@ -216,31 +214,13 @@ function softwareBlock(s) {
 			E('td', { 'class': 'td' }, installed(p.present, p.required)),
 			E('td', { 'class': 'td' }, p.unlocks)
 		]));
-	// The Halo theme: cosmetic, so it is offered only where the flash has
-	// room to spare (openuf deps decides, and says so here).
-	const th = d.theme;
-	if (th && th.luci) {
-		let state;
-		if (th.installed)
-			state = installed(true, false);
-		else if (th.wanted)
-			state = E('span', { 'class': 'label notice' }, _('not yet: the install button adds it'));
-		else
-			state = E('span', { 'class': 'label' }, _('skipped: %d KB free, needs %d KB').format(th.free_kb, th.min_free_kb));
-		t.appendChild(E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td' }, th.package),
-			E('td', { 'class': 'td' }, _('optional')),
-			E('td', { 'class': 'td' }, state),
-			E('td', { 'class': 'td' }, _('The Halo look for LuCI, matching the device page; installed only on devices with flash to spare'))
-		]));
-	}
 	const parts = [ t ];
 	if (w.full === false)
 		parts.push(E('p', {}, _('openUF will not start with a basic hostapd build: it rejects the 802.11v option every network from the controller carries and takes the radio down with it. The full build of the same crypto library is suggested, so nothing else on the device changes and no extra flash is used.')));
 	if (missing.length)
 		parts.push(E('p', {}, _('A missing mandatory package stops openUF from running; a missing optional one leaves that feature off. Everything is installed from the OpenWrt package repository, so the device needs internet access for this.')));
-	if (w.full === false || missing.length || (th && th.wanted))
-		parts.push(installButton(w, missing, th));
+	if (w.full === false || missing.length)
+		parts.push(installButton(w, missing));
 	return E('div', {}, parts);
 }
 
@@ -403,6 +383,125 @@ function roamingButton(st) {
 			])
 		]);
 	} }, label);
+}
+
+// The controller's Spectrum Analyzer (Network 11.2 and later): the airview
+// plugin, from the separate openuf-airview project. `openuf airview`
+// (hook/openuf-airview.sh) installs the package built for this device's
+// architecture and enables the plugin, and follows roamingBlock's rules:
+// `--status` read once (no network), `--start` detached, `--status` polled.
+function airviewCall(args) {
+	return openufExec([ 'airview' ].concat(args));
+}
+
+function airviewProgress() {
+	const title = _('Installing airview');
+	const note = E('p', { 'class': 'spinning' }, _('Starting.'));
+	const log = E('pre', {}, '');
+	const close = E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': function() { window.location.reload(); } }, _('Close')));
+	ui.showModal(title, [ note, log ]);
+	let misses = 0, polls = 0;
+	const tick = function() {
+		return airviewCall([ '--status' ]).then(function(st) {
+			misses = 0;
+			st = st || {};
+			log.textContent = st.log || '';
+			if (st.state == 'done' || st.state == 'failed') {
+				const parts = [ E('p', {}, E('span', { 'class': 'label ' + (st.state == 'done' ? 'success' : 'danger') },
+					st.state == 'done' ? _('installed') : _('not installed'))) ];
+				if (st.message)
+					parts.push(E('p', {}, st.message));
+				parts.push(log, close);
+				ui.showModal(title, parts);
+				return;
+			}
+			if (++polls > 200) {
+				ui.showModal(title, [ E('p', {}, _('The install has not reported an end. Reload the page; the log below says how far it got.')), log, close ]);
+				return;
+			}
+			note.textContent = st.message || _('Working.');
+			window.setTimeout(tick, 3000);
+		}).catch(function() {
+			// openUF restarts at the end; a poll or two can be refused.
+			if (++misses > 40) {
+				ui.showModal(title, [ E('p', {}, _('The page lost contact with the device. The install may still have finished: reload the page.')), log, close ]);
+				return;
+			}
+			note.textContent = _('Waiting for the device to answer.');
+			window.setTimeout(tick, 3000);
+		});
+	};
+	window.setTimeout(tick, 1500);
+}
+
+function airviewButton(st) {
+	const label = st.helper || st.plugin ? _('Finish installing airview') : _('Install airview');
+	return E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': function() {
+		ui.showModal(label, [
+			E('p', {}, _('airview %s (GPL-3.0-or-later) is downloaded from GitHub as a package built for this device (%s, OpenWrt %s) and checked against the checksum published with it. It adds a WebRTC helper, about 2 MB of flash, and an openUF plugin.').format(st.pinned || '', st.arch || '?', st.series || '?')),
+			E('p', {}, _('The plugin offers the Spectrum Analyzer to the controller only for a radio whose driver it can read spectrum samples from. No such reader exists yet, so on today\'s hardware it installs and stays silent. openUF is restarted once. To remove it later, run openuf airview --remove on the device. The device needs internet access for this.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
+				E('button', { 'class': 'btn cbi-button-positive', 'click': ui.createHandlerFn(this, function() {
+					return airviewCall([ '--start' ]).then(function(r) {
+						if (!r || !r.started) {
+							ui.hideModal();
+							ui.addNotification(null, E('p', _('%s failed: %s').format(label, (r && r.error) || _('the install did not start'))), 'danger');
+							return;
+						}
+						airviewProgress();
+					}).catch(function(e) {
+						ui.hideModal();
+						ui.addNotification(null, E('p', _('%s failed: %s').format(label, e.message || e)), 'danger');
+					});
+				}) }, _('Go ahead'))
+			])
+		]);
+	} }, label);
+}
+
+function airviewBlock() {
+	const out = E('div', {}, E('em', { 'class': 'spinning' }, _('looking')));
+	const yes = function(text) { return E('span', { 'class': 'label success' }, text); };
+	const no = function(text) { return E('span', { 'class': 'label' }, text); };
+	airviewCall([ '--status' ]).then(function(st) {
+		if (!st || typeof st != 'object') {
+			// An openuf package older than this page: no `openuf airview`.
+			dom.content(out, E('p', {}, _('This openUF version cannot install airview from here. Update openUF first.')));
+			return;
+		}
+		if (st.state == 'running') {
+			dom.content(out, E('p', { 'class': 'spinning' }, _('An install is running.')));
+			airviewProgress();
+			return;
+		}
+		const rows = [
+			[ _('WebRTC helper'), st.helper
+				? yes(st.version ? _('installed, version %s').format(st.version) : _('installed'))
+				: no(_('not installed')) ],
+			[ _('openUF plugin'), (st.plugin && st.enabled) ? yes(_('in place and enabled'))
+				: no(st.plugin ? _('in place, not enabled') : _('not installed')) ]
+		];
+		// Said in words, not as a status label: synthetic data in the
+		// controller must not pass for a measurement.
+		if (st.installed)
+			rows.push([ _('Spectrum data'), st.test_source
+				? E('span', { 'class': 'label warning' }, _('TEST SOURCE: synthetic data, not a measurement'))
+				: no(_('no reader for this hardware yet: nothing is offered to the controller')) ]);
+		const parts = [ table(rows) ];
+		if (st.state == 'failed' && st.message)
+			parts.push(E('p', {}, _('The last install did not finish: %s').format(st.message)));
+		if (!st.supported)
+			parts.push(E('p', {}, _('This openUF version is older than the plugin needs. Update openUF first.')));
+		else if (!st.installed)
+			parts.push(E('div', {}, airviewButton(st)));
+		dom.content(out, parts);
+	}).catch(function() {
+		// Refused five times over (see openufExec), or not reachable: not
+		// known, which is not the same as "this version cannot".
+		dom.content(out, E('p', {}, _('The device did not answer. Reload the page.')));
+	});
+	return out;
 }
 
 function roamingBlock() {
@@ -658,6 +757,9 @@ return view.extend({
 			// that button.
 			section(_('Roaming with UniFi access points'), roamingBlock(),
 				_('802.11r Fast Roaming between this device and genuine UniFi access points needs a translator, rrb-unifi by d-malinowski. The setup script offers it; it can also be installed here.')),
+			// Not polled, for the same reason.
+			section(_('Spectrum Analyzer'), airviewBlock(),
+				_('The Spectrum Analyzer in the controller\'s Environment tab (UniFi Network 11.2 and later) is served by the airview plugin, a separate project with a native WebRTC helper. The setup script offers it; it can also be installed here.')),
 			// Polled on its own so it can sit below the unpolled sections.
 			E('div', { 'id': 'openuf-ledger' }, ledgerBlock(status)),
 			actions(status)

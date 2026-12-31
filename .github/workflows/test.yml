@@ -100,11 +100,12 @@ jobs:
           bash -n openuf/hook/openuf-deps.sh && dash -n openuf/hook/openuf-deps.sh
           bash -n openuf/hook/openuf-ota.sh && dash -n openuf/hook/openuf-ota.sh
           bash -n openuf/hook/openuf-roaming.sh && dash -n openuf/hook/openuf-roaming.sh
+          bash -n openuf/hook/openuf-airview.sh && dash -n openuf/hook/openuf-airview.sh
           bash -n openuf/hook/openuf-cli.sh && dash -n openuf/hook/openuf-cli.sh
           bash -n openuf/hook/openuf-rrb.sh && dash -n openuf/hook/openuf-rrb.sh
           bash -n openuf/etc/init.d/openuf-rrb || true  # rc.common sourcing, as openuf's
-          # The LuCI packages' uci-defaults run under busybox ash on the device.
-          for f in package/luci-app-openuf/root/etc/uci-defaults/* package/luci-theme-halo/root/etc/uci-defaults/*; do
+          # The LuCI package's uci-defaults run under busybox ash on the device.
+          for f in package/luci-app-openuf/root/etc/uci-defaults/*; do
             bash -n "$f" && dash -n "$f"
           done
 
@@ -120,8 +121,7 @@ jobs:
           for f in package/luci-app-openuf/htdocs/openuf/portal.js \
               package/luci-app-openuf/htdocs/luci-static/resources/preload/*.js \
               package/luci-app-openuf/htdocs/luci-static/resources/view/openuf/*.js \
-              package/luci-app-openuf/htdocs/luci-static/resources/view/status/include/*.js \
-              package/luci-theme-halo/htdocs/luci-static/resources/*.js; do
+              package/luci-app-openuf/htdocs/luci-static/resources/view/status/include/*.js; do
             node --check "$f" && echo "ok $f"
           done
           for f in package/luci-app-openuf/root/usr/share/rpcd/acl.d/*.json; do

@@ -13,8 +13,8 @@
  * networks, live throughput, the radios, the clients, the system, and how
  * the device stands with its UniFi controller. Read-only; every figure comes
  * from LuCI's own network model and rpcd, polled every five seconds. Styled
- * through the theme's tokens with fallbacks (dashboard.css), so it also works
- * under Bootstrap.
+ * through Bootstrap's own variables with literal fallbacks (dashboard.css),
+ * so it needs no theme of its own.
  */
 
 const callSystemInfo = rpc.declare({ object: 'system', method: 'info' });

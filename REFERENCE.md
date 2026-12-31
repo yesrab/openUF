@@ -314,9 +314,10 @@ on the device picture on a phone, offers it, and LuCI's header then carries *Exi
 `uci set openuf.web.portal=0` (or the switch on either settings page) turns the page off.
 Inside LuCI the app adds a **dashboard** as the landing page: health checks, the path from the
 gateway through the device to its radios and networks, live throughput, radios, clients and
-the controller's view of the device. **`luci-theme-halo`** is a full LuCI theme in the same style -- a sidebar of sections with their pages nested under them, cards, switches, meters, light
-and dark -- usable without openUF too; `openuf deps --install` adds it only where LuCI is
-installed and the flash has room to spare. See USAGE.md § "The device page".
+the controller's view of the device. Both work on LuCI's stock theme; the Halo theme
+(`luci-theme-halo`) that used to accompany them was discontinued on 2027-01-01, and a device
+that still has it removes it with `openuf deps --remove-theme`. See USAGE.md § "The device
+page".
 
 One command on the device, over SSH:
 
@@ -331,7 +332,7 @@ device unreachable.
 1. **Interview** — every question first, before anything is changed. One of them is
    whether to install the **web interface**: the default installs the OpenWrt packages
    `openuf` and `luci-app-openuf` (LuCI's dashboard, openUF's pages and the device page)
-   from the latest release, and offers the Halo theme where the flash has room; a
+   from the latest release; a
    **headless** install puts the daemon alone under `/opt/openuf` and adds nothing to LuCI.
    Never both: a device carrying the file install and the package has two copies of
    openUF, and a controller has shown such a device as two devices, so `install.sh` now
@@ -515,5 +516,4 @@ as a fork of [jonasevcik/openUF](https://github.com/jonasevcik/openUF) (MIT): th
 distributed here under the GPL with its MIT notice preserved in [NOTICE](NOTICE), which also
 lists the other copyright holders; the 802.11r translator that was the reason for the switch
 (d-malinowski's, GPL-3.0-or-later) is a separate install since 2026-11-02 and no longer part of
-this repository. `luci-theme-halo` keeps its own
-Apache-2.0 declaration for the LuCI widget mechanics it follows.
+this repository.

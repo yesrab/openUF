@@ -18,6 +18,7 @@ build" (every wpad variant provides the same names), so the swap is a command:
 openuf deps --check                          # what is installed and what is missing, as JSON
 openuf deps --install                        # install what is missing and swap a basic wpad
 openuf deps --install --wpad wolfssl         # ...for a full build of another crypto library
+openuf deps --remove-theme                   # only for a device with the discontinued Halo LuCI theme
 ```
 
 The swap replaces the basic build with the full one of the **same** crypto
@@ -51,6 +52,7 @@ apk add lua lua-cjson luasocket lua-openssl luabitop libuci-lua iw lldpd nftable
 | `hostapd-utils` | `hostapd_cli` — immediate deauth of a just-blocked wireless client, client kick (Roaming Assistance), Minimum RSSI enforcement, disconnecting a guest whose portal authorization ended, and restarting a WLAN's beacon when its WiFi Blackout Schedule ends or guest selfrun (`off`) is over |
 | `tc-tiny` | `tc` — WiFi Speed Limit (`openuf/shaper.lua`). Busybox has no `tc`; without it the limit is recorded in UCI and never enforced |
 | `usteer` | Band Steering (Behavior Controls) — ubus-based client-steering daemon, driven by `openuf/usteer.lua`. Roaming Assistant needs it too, for its view of which AP hears a client how loudly |
+| `openuf-airview` (a separate project, **not** in the openUF package) | The controller's Spectrum Analyzer (Network 11.2 and later): a native WebRTC helper and an openUF plugin. Offered by `setup.sh` (question 8, default no), by LuCI's openUF overview and by `openuf airview --install`. It offers the analyzer only for a radio it has a spectrum reader for, and none exists yet |
 | rrb-unifi (d-malinowski's, **not** an openUF file or package) | 802.11r fast roaming between openUF and **genuine UniFi APs** (§ 6): a ucode translator daemon on a veth pair that converts hostapd's inter-AP key exchange to UniFi's framing, plus an openUF plugin that writes the matching 802.11r options. `setup.sh` offers to install it from that project's latest release (default yes); its own tool `rrb-unifi-setup` installs, verifies and uninstalls it, and brings `ucode-mod-socket` and `kmod-veth` with it. Without it openUF APs still roam among themselves |
 | `wpad-wolfssl` (or `wpad-openssl`, `wpad-mbedtls`, `wpad`) | Full hostapd build with 802.11k/v support — required for BSS Transition and Band Steering. Any of the full builds will do; `wpad-basic-*` lacks `bss_transition` entirely and errors with "unknown configuration item 'bss_transition'" |
 
@@ -112,7 +114,6 @@ default answer for everything.
 | `--country CC` / `--no-country` | regulatory-domain override, 2-letter ISO code | none |
 | `--l2-announce` / `--no-l2-announce` | L2 discovery broadcasts | derived (see below) |
 | `--web` / `--headless` | the packages `openuf` + `luci-app-openuf` from the latest release (LuCI dashboard and device page), or the daemon alone as files under `/opt/openuf` | web |
-| `--theme` / `--no-theme` | with `--web`: the Halo LuCI theme too | yes with 4 MB free, else no |
 | `--reboot` / `--no-reboot` | reboot at the end? | yes |
 | `-y`, `--yes` | take every default, ask nothing | — |
 | `--keep-work` | leave the downloaded tree in `/tmp` | — |
@@ -371,8 +372,8 @@ installed version next to the latest release, and **Update to x.y.z** installs i
 the log while it runs. Nothing is looked up until you press the button.
 
 What it installs depends on the install. A package install (`/usr/lib/openuf`) gets the
-release's packages for its package manager (`openuf`, and `luci-app-openuf` and
-`luci-theme-halo` where those are installed and changed); a tarball install (`/opt/openuf`)
+release's packages for its package manager (`openuf`, and `luci-app-openuf` where it is
+installed and changed); a tarball install (`/opt/openuf`)
 gets the release archive through `openuf-update`, below. Every file is checked against the
 sha256 GitHub publishes for it before anything is installed, and a download whose TLS
 certificate cannot be verified is refused. openUF is then restarted and the update waits
@@ -464,13 +465,20 @@ at once.
 This is presentation, not a lock: LuCI keeps its own login, and the page never offers more
 than the root password already allows.
 
-**The Halo theme.** `luci-theme-halo` restyles all of LuCI in the same language as the
-device page: a sidebar with icons, cards, switches for on/off options, a floating
-*Save & Apply* bar, and light and dark (*Halo* follows the browser, *Halo Dark* and *Halo
-Light* pin one; pick under *System → System → Language and Style*). It works on any LuCI
-install, openUF or not. `openuf deps --install` adds it only where LuCI is installed and at
-least 4 MB of flash is free (`--no-theme` skips it; `openuf deps --check` reports the
-decision under `theme`), so a small-flash device never spends space on looks.
+**The Halo theme is discontinued (2027-01-01).** `luci-theme-halo` restyled all of LuCI in
+the device page's look and was installed where the flash had room. Nothing installs or
+updates it any more; the dashboard and the device page look right on LuCI's own theme. A
+device that has it keeps it, and it keeps working, until you remove it:
+
+```sh
+openuf deps --remove-theme
+```
+
+That puts LuCI back on its Bootstrap theme first (or on another theme you have installed),
+then removes the package; if you had already chosen a different theme under *System →
+System → Language and Style*, your choice is left as it is. It refuses, and changes nothing,
+when LuCI would be left with no theme at all. Use this rather than removing the package by
+hand, which resets LuCI to Bootstrap without checking that Bootstrap is installed.
 
 ## 3. Configuration
 
@@ -1354,6 +1362,28 @@ question up front; `RRB_UNIFI_TAG=latest` installs the newest release unverified
 name), `RRB_UNIFI_DIR` an unpacked tree already on the device. Whether a newer release is still
 compatible, and moving the pin, is `tools/rrb-unifi-compat.sh` (it runs his contract tests
 against this tree and ours against his latest plugin; CI runs it weekly).
+
+**The Spectrum Analyzer plugin (airview).** UniFi Network 11.2 added a Spectrum Analyzer to a
+device's Environment tab. The data does not travel in the inform: the browser opens a WebRTC
+data channel straight to the access point, which the controller only brokers. That needs a
+native program, so it is a separate project, `openuf-airview`, installed as a package built
+for the device's architecture and OpenWrt series (about 2 MB of flash):
+
+```sh
+openuf airview --install     # download the pinned release's package for this device, enable the plugin
+openuf airview --status      # JSON: what is installed
+openuf airview --remove      # plugin out, package removed
+```
+
+`setup.sh` asks about it (question 8, default no; `--airview` / `--no-airview`), and the LuCI
+overview has a *Spectrum Analyzer* section with an install button. It needs an openUF from
+2027-01-01 or later (the plugin callbacks `cmd` and `inform`) and refuses an older one.
+
+**What to expect today:** the plugin offers the analyzer to the controller only for a radio
+whose driver it can read spectrum samples from, and no such reader has been written yet. On
+every board it currently installs and stays silent: no switch appears in the controller. Its
+`test = 1` option in `/etc/openuf/airview.conf` shows a synthetic picture, for checking the
+path to the browser, and is not a measurement.
 
 **Installing it after setup.** In LuCI, the openUF overview has a *Roaming with UniFi access
 points* section: it shows whether the translator and the plugin are in place and, when they are

@@ -58,6 +58,9 @@
 				"/usr/bin/openuf roaming --status": [
 					"exec"
 				],
+				"/usr/bin/openuf airview --status": [
+					"exec"
+				],
 				"/proc/cpuinfo": [
 					"read"
 				]
@@ -84,6 +87,9 @@
 					"exec"
 				],
 				"/usr/bin/openuf roaming --start": [
+					"exec"
+				],
+				"/usr/bin/openuf airview --start": [
 					"exec"
 				],
 				"/etc/init.d/openuf restart": [

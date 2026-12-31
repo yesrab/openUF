@@ -65,7 +65,14 @@ LOG=$RUN/openuf-ota.log
 LOCK=$RUN/openuf-ota.lock
 WORK=$RUN/openuf-ota.d
 HEALTH_DEADLINE=75
-PACKAGES="openuf luci-app-openuf luci-theme-halo"
+# luci-theme-halo was a third name here until the theme was discontinued on
+# 2027-01-01. A device that still has it installed keeps it, untouched: an
+# unattended update must not change how the whole of LuCI looks, and a
+# release from before that date (--tag, or the way back) still carries theme
+# files that must not be put back either. do_install says so and names the
+# command that removes it (openuf deps --remove-theme).
+PACKAGES="openuf luci-app-openuf"
+OLD_THEME_PKG=luci-theme-halo
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'openuf-ota: %s\n' "$*" >&2; }
@@ -272,7 +279,7 @@ plan_build() {
 					[ "$_p" = openuf ] && { PLAN_ERR="release $REL_TAG has no openuf package for $KIND"; return 1; }
 					continue
 				fi
-				# The same version already (the theme's seldom changes): nothing
+				# The same version already (a package the release did not change): nothing
 				# to do. Not for the way back (PLAN_ALL), whose files ARE the
 				# installed versions: every one of them is wanted there.
 				if [ "${PLAN_ALL:-0}" != 1 ]; then
@@ -455,6 +462,13 @@ do_install() {   # tag or ""
 	fi
 	plan_build || fail check "$PLAN_ERR"
 	say "  install     $KIND: $(awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $2 }' "$WORK/plan")"
+	# Said in the log the page shows: nothing else tells the owner of such a
+	# device why LuCI keeps a look the releases no longer ship.
+	if [ -n "$(pkg_version "$OLD_THEME_PKG")" ]; then
+		say "  note        $OLD_THEME_PKG is installed. The theme was discontinued on 2027-01-01:"
+		say "              it is left as it is and no longer updated. To remove it and put"
+		say "              LuCI back on its own theme: openuf deps --remove-theme"
+	fi
 
 	status_set running download "downloading $REL_TAG"
 	say ""

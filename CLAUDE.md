@@ -134,7 +134,7 @@ of things that are invisible without hardware and have already been broken once.
 | `ucihelper.lua`: WLANs, radios, channel width, DFS, security, roaming, speed limit, schedules | [docs/agents/wireless.md](docs/agents/wireless.md) |
 | `switchvlan.lua`, `l2guard.lua`, `meshvlan.lua`, `backhaul.lua`: per-port VLAN, tagged SSIDs, uplink detection, mesh | [docs/agents/network-and-switch.md](docs/agents/network-and-switch.md) |
 | `setup.sh`, `install.sh`, `update.sh`, `tools/deploy.sh`, `openuf/hook/*`, dependencies, the AP conversion | [docs/agents/installers.md](docs/agents/installers.md) |
-| `package/`: the LuCI app, the device page, the Halo theme, SDK builds | [docs/agents/luci.md](docs/agents/luci.md) and PACKAGING.md |
+| `package/`: the LuCI app, the dashboard, the device page, SDK builds | [docs/agents/luci.md](docs/agents/luci.md) and PACKAGING.md |
 | An upstream sync, another fork, `plugins.lua`, the licence, test fixtures | [docs/agents/upstream.md](docs/agents/upstream.md) |
 | Finding which file does what | [docs/agents/file-map.md](docs/agents/file-map.md) |
 
