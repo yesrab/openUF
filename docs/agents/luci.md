@@ -39,14 +39,15 @@ prefixes and `/etc/config/openuf` are in [installers.md](installers.md).
   splits them: `--check` and `--status` under read, `--start --tag *` under write
   (`tests/test_acl.lua`). `dom.content()` renders a `null` in its list as the text "null":
   build the list without it.
-- **`fs.exec_direct` is refused now and then, and one refusal is not an answer.** On AP2
-  (2026-12-31) `openuf roaming --status` came back 403 "Exec permission denied" one call in
-  eight and most times at page load, and 200 for the same session a moment later (cause not
-  pinned down; rpcd busy with the page's status call is the suspect). `roamingBlock` took
-  that for "this openUF is too old" and told a device with rrb-unifi running to update. It
-  now asks up to five times, and says "could not be read" rather than "cannot" when all
-  fail. A new read that decides what the page says needs the same; `otaProgress` already
-  tolerates misses.
+- **cgi-exec refuses a command it is allowed to run whenever rpcd is busy; run `openuf`
+  through `openufExec`.** cgi-io asks rpcd `session access` and waits 500 ms (`main.c`,
+  `session_access`); rpcd answers one request at a time and the overview's `getStatus` holds
+  it for 0.89 s (AP2, 2026-12-31: the question took 0.89 s during a getStatus, 0.00 s
+  otherwise). No answer is a 403, "Exec permission denied" or "Access to command denied by
+  ACL". About one command in ten, and nearly every one made at page load: `roamingBlock`
+  told a device with rrb-unifi running to update openUF. `openufExec` in `overview.js`
+  retries a `PermissionError` (a refused command has not run) and nothing else. A faster
+  `getStatus` (under 500 ms) would remove the cause; it forks `openuf probe`, a Lua start.
 - **The overview's "Roaming with UniFi access points" section** (`roamingBlock`, 2026-12-22)
   follows the Updates section's rules: rendered once outside the polled block, `openuf roaming
   --status` read once (it touches no network), `--start` detached and `--status` polled in a
