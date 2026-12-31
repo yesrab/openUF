@@ -1,7 +1,16 @@
 /*
- * openUF dashboard (admin/dashboard). Styled through the theme's tokens with
- * a fallback for each, so the page reads the same under Halo and holds up
- * under Bootstrap. Classes are uf-* and live under .uf-dash only.
+ * openUF dashboard (admin/dashboard). Self-sufficient under LuCI's stock
+ * Bootstrap theme: every colour is Bootstrap's own variable (the second name
+ * in each chain below, so light and dark follow LuCI) with a literal as the
+ * last resort, and no rule depends on a class a theme would have to style.
+ * Classes are uf-* and live under .uf-dash only.
+ *
+ * The FIRST name in each chain (--bg, --surface, --text, --accent...) is a
+ * token of the Halo theme, discontinued 2027-01-01. They stay because a
+ * device set up before then may still run that theme, which defines none of
+ * Bootstrap's variables: without them the page would fall through to the
+ * light literals on Halo's dark background. Under Bootstrap they are unset
+ * and cost nothing.
  */
 .uf-dash {
 	--uf-bg: var(--bg, #f4f5f7);

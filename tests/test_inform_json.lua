@@ -3602,4 +3602,52 @@ return {
 			if not ok then error(err, 0) end
 		end
 	},
+	{
+		name = "inform json: a plugin's capability bits, scan-radio bits and fields reach the payload",
+		fn = function()
+			-- plugins.lua's M.inform result, as build_json receives it. The
+			-- real module supplies bor (arithmetic, safe above 2^31).
+			local real = inform._plugins
+			local seen
+			inform._plugins = setmetatable({
+				inform = function(_, env)
+					seen = env.radios
+					return {fw_caps = 4, scan_radio_caps2 = {radio0 = 64, nosuch = 64},
+						fields = {ssh_sdp_offer_id = "u1", ssh_sdp_offer = "v=0",
+							hostname = "hijacked"}}
+				end,
+			}, {__index = real})
+			local ok, err = pcall(function()
+				local d = build({with_uci = true, with_scan = true})
+				assert_eq(d.fw_caps, MAC_VLAN_FW_CAPS + 4,
+					"bit 0x4 is OR'ed into the signed fw_caps")
+				assert_true(type(seen) == "table" and #seen > 0, "the plugin was told the radios")
+				local hit, others = nil, 0
+				for _, e in ipairs(d.scan_radio_table) do
+					if e.name == "radio0" then hit = e
+					elseif e.radio_caps2 ~= nil then others = others + 1 end
+					assert_true(e.name ~= "nosuch", "a radio this device does not have gets no entry")
+				end
+				assert_true(hit ~= nil, "the named radio has an entry")
+				assert_eq(hit.radio_caps2, 64, "with RADIO_CAP2_SPECTRAL")
+				assert_eq(others, 0, "and no other radio claims it")
+				assert_eq(d.ssh_sdp_offer_id, "u1", "new top-level fields are added")
+				assert_eq(d.ssh_sdp_offer, "v=0", "both of them")
+				assert_eq(d.hostname, "testap", "a field openUF reports is not overwritten")
+			end)
+			inform._plugins = real
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		name = "inform json: with no plugin contribution the payload is what it was",
+		fn = function()
+			local d = build({with_uci = true, with_scan = true})
+			assert_eq(d.fw_caps, MAC_VLAN_FW_CAPS, "fw_caps untouched")
+			for _, e in ipairs(d.scan_radio_table) do
+				assert_nil(e.radio_caps2, "no radio_caps2 on a scan radio entry")
+			end
+			assert_nil(d.ssh_sdp_offer, "and no session fields")
+		end
+	},
 }

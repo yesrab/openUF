@@ -8,20 +8,21 @@
 #                  "suggested":"wpad-mbedtls","choices":["wpad-mbedtls",...]},
 #          "packages":[{"pkg":"nftables","present":true,"required":false,
 #                       "unlocks":"..."},...],
-#          "missing":["kmod-nft-bridge"],"ok":false,
-#          "theme":{"package":"luci-theme-halo","installed":false,"luci":true,
-#                   "free_kb":5120,"min_free_kb":4096,"wanted":true}}
-#   openuf-deps --install [--wpad mbedtls|openssl|wolfssl] [--only-wpad] [--no-theme]
+#          "missing":["kmod-nft-bridge"],"ok":false}
+#   openuf-deps --install [--wpad mbedtls|openssl|wolfssl] [--only-wpad]
 #       Installs the missing packages, then replaces a basic wpad/hostapd
 #       with a full build -- the same crypto library the basic one used, so
 #       no second TLS library lands on the flash, unless --wpad names
 #       another -- brings the radios back up on the new build and restarts
 #       openUF so it re-probes what hostapd can do. The radios are down for
 #       about ten seconds in between: run this over a cable, not over WiFi.
-#       Exit status 0 once the device has everything. The Halo LuCI theme
-#       (luci-theme-halo, the look openUF's device page shares) comes along
-#       only where LuCI is installed and the flash has room to spare; it is
-#       cosmetic, never counts as missing, and --no-theme skips it.
+#       Exit status 0 once the device has everything.
+#   openuf-deps --remove-theme
+#       For a device that still has luci-theme-halo, the LuCI theme openUF
+#       shipped until it was discontinued on 2027-01-01: puts LuCI back on
+#       another installed theme (Bootstrap), then removes the package. Does
+#       nothing where the theme is not installed. Nothing removes the theme
+#       unasked; an installed one keeps working and is no longer updated.
 #
 # Why the wpad swap is a command and not a package dependency. Any full
 # build will do (wpad-openssl, wpad-wolfssl, wpad-mbedtls, wpad-mesh-*), but
@@ -41,7 +42,6 @@ set -u
 HOSTAPD=${OPENUF_HOSTAPD:-/usr/sbin/hostapd}   # overridable by the tests only
 MODDIR=${OPENUF_MODDIR:-/lib/modules}
 LUCIDIR=${OPENUF_LUCIDIR:-/usr/share/ucode/luci}
-OVERLAY=${OPENUF_OVERLAY:-/overlay}
 
 if command -v apk >/dev/null 2>&1; then
 	PKG_ADD="apk add"
@@ -170,50 +170,90 @@ full_for() {   # full_for <installed> <requested library or empty>
 	esac
 }
 
-# ── the Halo theme ──────────────────────────────────────────────────────────
-# luci-theme-halo is the LuCI theme openUF's device page is styled after. It
-# is cosmetic, so it goes where it costs nothing that matters: a box with
-# LuCI on it and the flash to spare (THEME_MIN_FREE_KB on the overlay before
-# installing, many times the theme's own size, so the room openUF's state and
-# a later upgrade need is never what it eats). Elsewhere it is skipped, with
-# the reason, and never reported as missing.
+# ── the discontinued Halo theme ─────────────────────────────────────────────
+# luci-theme-halo restyled all of LuCI in the device page's look and was
+# installed by --install where the flash had room. Discontinued 2027-01-01:
+# nothing installs it any more, and the dashboard and the device page carry
+# their own styles. What is left here is the way OUT for a device that has
+# it, and it is a command of its own rather than a step of --install or of
+# an update, because it changes how the whole of LuCI looks.
+#
+# The order is what matters. The theme's uci-defaults made it LuCI's active
+# theme (luci.main.mediaurlbase=/luci-static/halo, or halo-dark/halo-light
+# when the user picked one) and registered three luci.themes.* entries. So
+# LuCI is pointed at another theme FIRST, and only at one whose templates are
+# on the disk; with none, the removal is refused rather than leaving LuCI
+# with no theme to render with. The package's own postrm does the same reset
+# to Bootstrap without looking whether Bootstrap is installed, which is why
+# `apk del luci-theme-halo` alone is not the documented way.
 THEME_PKG=luci-theme-halo
-THEME_MIN_FREE_KB=${OPENUF_THEME_MIN_FREE_KB:-4096}
+THEME_TPL=${OPENUF_THEME_TPL:-$LUCIDIR/template/themes}
 
-overlay_free_kb() {
-	for d in "$OVERLAY" /; do
-		kb=$(df -k "$d" 2>/dev/null | awk 'NR==2 {print $4}')
-		[ -n "$kb" ] && { printf '%s' "$kb"; return 0; }
+theme_registered() { [ -f "$THEME_TPL/$1/header.ut" ]; }
+
+# The media path of a theme LuCI can use instead: Bootstrap when installed
+# (LuCI's default, and what the dashboard is checked against), else whichever
+# other registered theme has its templates. Nothing, status 1, when none.
+other_theme() {
+	if theme_registered bootstrap; then printf /luci-static/bootstrap; return 0; fi
+	for _m in $(uci -q show luci.themes 2>/dev/null | sed -n "s/^luci\.themes\.[^=]*='\{0,1\}\(\/luci-static\/[A-Za-z0-9._-]*\)'\{0,1\}\$/\1/p"); do
+		case "$_m" in /luci-static/halo|/luci-static/halo-*) continue ;; esac
+		if theme_registered "${_m##*/}"; then printf '%s' "$_m"; return 0; fi
 	done
-	printf 0
+	return 1
 }
 
-luci_present() { [ -d "$LUCIDIR/template" ]; }
-theme_present() { pkg_installed "$THEME_PKG" || [ -d "${OPENUF_WWW:-/www}/luci-static/halo" ]; }
-
-# Prints nothing; status 0 when the theme should be installed now.
-theme_wanted() {
-	luci_present || return 1
-	theme_present && return 1
-	[ "$(overlay_free_kb)" -ge "$THEME_MIN_FREE_KB" ]
-}
-
-install_theme() {
-	luci_present || return 0
-	if theme_present; then
-		say "  the Halo theme is installed"
-		return 0
+remove_theme() {
+	media=$(uci -q get luci.main.mediaurlbase 2>/dev/null)
+	case "$media" in
+		/luci-static/halo|/luci-static/halo-*) active=1 ;;
+		*) active=0 ;;
+	esac
+	if ! pkg_installed "$THEME_PKG"; then
+		# Files copied by hand (a hotpatched device) are not ours to delete,
+		# and a theme whose files are there still renders.
+		if theme_registered halo; then
+			say "$THEME_PKG is not installed as a package, but its files are on the device: left alone"
+			return 0
+		fi
+		if [ "$active" = 0 ]; then
+			say "$THEME_PKG is not installed: nothing to do"
+			return 0
+		fi
+		say "$THEME_PKG is gone but LuCI still points at it ($media)"
 	fi
-	free=$(overlay_free_kb)
-	if [ "$free" -lt "$THEME_MIN_FREE_KB" ]; then
-		say "  skipping the Halo theme: ${free} KB free on the flash, it is only installed with ${THEME_MIN_FREE_KB} KB to spare"
-		return 0
+	if [ "$active" = 1 ]; then
+		if ! to=$(other_theme); then
+			# The one theme every LuCI install is meant to have.
+			say "no other LuCI theme is installed: installing luci-theme-bootstrap first"
+			pkg_update >/dev/null 2>&1
+			add_one luci-theme-bootstrap || true
+			to=$(other_theme) || die "LuCI has no other theme to fall back to, so $THEME_PKG stays. Install one ($PKG_ADD luci-theme-bootstrap) and run this again"
+		fi
+		uci set "luci.main.mediaurlbase=$to" && uci commit luci \
+			|| die "could not point LuCI at $to; $THEME_PKG was not removed"
+		say "LuCI now uses $to (was $media)"
 	fi
-	if ! pkg_available "$THEME_PKG"; then
-		say "  the Halo theme is not in this device's package feeds"
-		return 0
+	if pkg_installed "$THEME_PKG"; then
+		if ! out=$(pkg_del "$THEME_PKG" 2>&1); then
+			# The theme is still there, so LuCI goes back to it: a failed
+			# command leaves the device as it found it.
+			if [ "$active" = 1 ]; then uci set "luci.main.mediaurlbase=$media" && uci commit luci; fi
+			warn "could not remove $THEME_PKG; nothing was changed:"
+			printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /' >&2
+			return 1
+		fi
+		say "$THEME_PKG removed"
 	fi
-	add_one "$THEME_PKG"
+	# The package's postrm deletes these too; a release without that script,
+	# or a package database that lost the theme, leaves them behind as dead
+	# choices in LuCI's theme list.
+	for _t in Halo HaloDark HaloLight; do uci -q delete "luci.themes.$_t"; done
+	uci commit luci 2>/dev/null
+	# LuCI caches which templates and menu entries exist.
+	rm -f /tmp/luci-indexcache.* 2>/dev/null
+	rm -rf /tmp/luci-modulecache 2>/dev/null
+	return 0
 }
 
 # ── --check ─────────────────────────────────────────────────────────────────
@@ -249,12 +289,9 @@ PKGS
 		first=0
 		printf '"%s"' "$m"
 	done
-	printf '],"ok":%s,' "$( [ "$full" = true ] && [ -z "$(missing_packages)" ] && printf true || printf false )"
-	if luci_present; then l=true; else l=false; fi
-	if theme_present; then t=true; else t=false; fi
-	if theme_wanted; then w=true; else w=false; fi
-	printf '"theme":{"package":"%s","installed":%s,"luci":%s,"free_kb":%s,"min_free_kb":%s,"wanted":%s}}\n' \
-		"$THEME_PKG" "$t" "$l" "$(overlay_free_kb)" "$THEME_MIN_FREE_KB" "$w"
+	# No "theme" member since 2027-01-01 (the Halo theme is discontinued). A
+	# luci-app-openuf from before reads its absence as "nothing to offer".
+	printf '],"ok":%s}\n' "$( [ "$full" = true ] && [ -z "$(missing_packages)" ] && printf true || printf false )"
 }
 
 # ── --install ───────────────────────────────────────────────────────────────
@@ -272,8 +309,8 @@ add_one() {   # add_one <package>
 	return 1
 }
 
-install() {   # install <only-wpad 0|1> <library or empty> <theme 0|1>
-	only_wpad=$1; lib=$2; theme=${3:-1}
+install() {   # install <only-wpad 0|1> <library or empty>
+	only_wpad=$1; lib=$2
 	changed=0
 	missing=""
 	[ "$only_wpad" = 1 ] || missing=$(missing_packages)
@@ -287,9 +324,10 @@ install() {   # install <only-wpad 0|1> <library or empty> <theme 0|1>
 		else
 			say "every package openUF uses is installed"
 		fi
-		# Cosmetic, after everything openUF needs, so a full flash costs the
-		# theme and never a feature.
-		[ "$theme" = 1 ] && install_theme
+		# Said, never acted on: see "the discontinued Halo theme" above.
+		if pkg_installed "$THEME_PKG"; then
+			say "  note: $THEME_PKG is installed; the theme was discontinued on 2027-01-01 and is no longer updated (to remove it: openuf deps --remove-theme)"
+		fi
 	fi
 	if hostapd_full; then
 		cur=$(wpad_installed) || cur="a build not from a package"
@@ -340,13 +378,17 @@ install() {   # install <only-wpad 0|1> <library or empty> <theme 0|1>
 }
 
 # ── main ────────────────────────────────────────────────────────────────────
-MODE=""; LIB=""; ONLY_WPAD=0; THEME=1
+MODE=""; LIB=""; ONLY_WPAD=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--check)     MODE=check ;;
 		--install)   MODE=install ;;
 		--only-wpad) ONLY_WPAD=1 ;;
-		--no-theme)  THEME=0 ;;
+		--remove-theme) MODE=remove-theme ;;
+		# Accepted and ignored: it kept --install from adding the Halo theme,
+		# which nothing adds any more, and a script written before 2027-01-01
+		# that passes it must not die on "unknown option".
+		--no-theme)  : ;;
 		--wpad)
 			shift; [ $# -gt 0 ] || die "--wpad needs a value: mbedtls, openssl or wolfssl"
 			case "$1" in
@@ -355,13 +397,14 @@ while [ $# -gt 0 ]; do
 				*) die "--wpad: mbedtls, openssl or wolfssl, not '$1'" ;;
 			esac
 			;;
-		-h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) die "unknown option: $1" ;;
 	esac
 	shift
 done
 case "$MODE" in
 	check)   check ;;
-	install) [ "$(id -u)" = 0 ] || die "must run as root"; install "$ONLY_WPAD" "$LIB" "$THEME" ;;
-	*)       sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	install) [ "$(id -u)" = 0 ] || die "must run as root"; install "$ONLY_WPAD" "$LIB" ;;
+	remove-theme) [ "$(id -u)" = 0 ] || die "must run as root"; remove_theme ;;
+	*)       sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

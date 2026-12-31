@@ -11,7 +11,9 @@
 #                               JSON for the web UI (hook/probe.lua)
 #   openuf deps --check | --install [--wpad mbedtls|openssl|wolfssl]
 #                               what openUF needs installed, and the swap of a
-#                               basic wpad for a full one (hook/openuf-deps.sh)
+#                               basic wpad for a full one (hook/openuf-deps.sh);
+#                               deps --remove-theme takes the discontinued Halo
+#                               LuCI theme off a device that still has it
 #   openuf bootstrap-account    create the ubnt/ubnt adoption login
 #                               (hook/openuf-bootstrap.sh)
 #   openuf ota --check | --install | --start | --status
@@ -22,6 +24,9 @@
 #                               install rrb-unifi, the 802.11r translator for
 #                               genuine UniFi APs, after setup
 #                               (hook/openuf-roaming.sh)
+#   openuf airview --status | --install | --start | --remove
+#                               install the airview plugin: the controller's
+#                               Spectrum Analyzer (hook/openuf-airview.sh)
 #
 # The set-*/reset-*/11k-scan verbs are syswrapper.sh's, the hook the
 # controller itself drives over SSH; this wrapper only saves typing its name.
@@ -35,7 +40,7 @@ for d in /usr/lib/openuf /opt/openuf; do
 done
 
 usage() {
-	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "$1" in
@@ -85,6 +90,11 @@ case "$1" in
 		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }
 		shift
 		exec sh "$DIR/hook/openuf-roaming.sh" "$@"
+		;;
+	airview)
+		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }
+		shift
+		exec sh "$DIR/hook/openuf-airview.sh" "$@"
 		;;
 	bootstrap-account)
 		[ -n "$DIR" ] || { echo "openuf: not installed" >&2; exit 1; }

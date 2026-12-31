@@ -28,11 +28,6 @@ It contains work by several copyright holders:
     controller's device login. No source code was copied; each file's header
     says what is theirs and what is not.
 
-  luci-theme-halo (package/luci-theme-halo) follows widget mechanics from
-    luci-theme-bootstrap, Copyright 2012 Nut & Bolt / 2011 Twitter, Inc.,
-    Apache License 2.0, as its cascade.css says; that package keeps its own
-    Apache-2.0 declaration.
-
 ---- The MIT License notice for the portions by Jonas Sevcik ----
 
 MIT License

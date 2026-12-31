@@ -54,4 +54,20 @@ return {
 			assert_true(a.write.file["/usr/bin/openuf roaming --start"] ~= nil, "write: --start")
 		end
 	},
+	{
+		-- `openuf airview` (the Spectrum Analyzer plugin's install button):
+		-- the same split, and removal is not offered to the web UI at all.
+		name = "acl: read can see whether airview is installed; only write can install it",
+		fn = function()
+			local a = acl()
+			if not a then return end
+			assert_true(a.read.file["/usr/bin/openuf airview --status"] ~= nil, "read: --status")
+			for cmd in pairs(a.read.file) do
+				assert_nil(cmd:find("airview --start", 1, true), "read must not start an install: " .. cmd)
+				assert_nil(cmd:find("airview --install", 1, true), "nor run one: " .. cmd)
+				assert_nil(cmd:find("airview --remove", 1, true), "nor remove it: " .. cmd)
+			end
+			assert_true(a.write.file["/usr/bin/openuf airview --start"] ~= nil, "write: --start")
+		end
+	},
 }

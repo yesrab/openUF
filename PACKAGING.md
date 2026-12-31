@@ -40,11 +40,6 @@ openUF/
 │       ├── root/usr/share/rpcd/acl.d/luci-app-openuf.json
 │       ├── root/usr/share/luci/menu.d/luci-app-openuf.json
 │       └── po/templates/openuf.pot
-│   └── luci-theme-halo/          -> openwrt/luci: themes/luci-theme-halo
-│       ├── htdocs/luci-static/halo/{cascade.css,logo.svg}, halo-dark/halo-light symlinks
-│       ├── htdocs/luci-static/resources/menu-halo.js     sidebar, breadcrumb, tabs
-│       ├── ucode/template/themes/halo/{header,footer,sysauth}.ut (+ variant symlinks)
-│       └── root/etc/uci-defaults/30_luci-theme-halo        registers the three variants
 └── .github/workflows/release.yml verify, build .ipk + .apk, attach to the release
 
 openuf/hook/                      what the packages install as commands
@@ -130,7 +125,7 @@ a way back.
 | `/www/openuf/` | *Overview*: `luci.openuf getPublic` with the unauthenticated rpcd session -- hostname, model, presented identity, MAC, openUF version, adopted, controller host/port, last contact/failure, uptime, running (cached 5 s; the facts the discovery packets already broadcast, plus where to manage it). *Local Settings*: `session.login` as root, then `luci.openuf getStatus/listPresets`, `uci get/set/add/commit` on `openuf` (`main` only where it exists, `web` created when absent), `file exec` for `openuf reset-inform` and the init script, `system reboot`. Konami code / seven taps on the device picture → "Open LuCI?" → `/cgi-bin/luci/__openuf/unlock` |
 | `preload/openuf_exit.js` | Shows *Exit LuCI mode* (an indicator beside *Refreshing*) only while the `openuf_luci` cookie is set |
 | lifecycle | uci-defaults switches `uhttpd.*.ucode_prefix` to the gate but restarts nothing, so a first install takes over at the next reboot; the postinst restarts uhttpd only when it already runs the gate (an upgrade); the prerm (not on upgrade: apk runs none, opkg sets `PKG_UPGRADE`) restores LuCI's line and restarts uhttpd at once |
-| `luci-theme-halo` | Optional, never a dependency; installed by `openuf deps --install` only with LuCI present and ≥ 4096 KB free on the overlay (`--no-theme` skips; `--check` reports `theme`); the LuCI overview's software table shows the decision |
+| `luci-theme-halo` | Discontinued 2027-01-01 and no longer installed by anything; see "The Halo theme" below for what a device that has it should do |
 
 Verified on an OpenWrt 25.12.6 armsr/armv8 VM under QEMU (stock image + `uhttpd-mod-ucode`,
 openUF from the tarball, the app's files laid out as luci.mk installs them) on 2026-10-18:
@@ -151,8 +146,8 @@ AP (both lab APs are production), through the SDK, on 24.10/opkg.
 LuCI's landing page on an openUF device (menu order 5, before Status), a read-only view
 (`view/openuf/dashboard.js`, its own stylesheet `openuf/dashboard.css` loaded by the view with
 LuCI's `resource_version` token in the URL, so an upgrade never shows the previous sheet from
-the browser's cache; written through the theme's tokens with fallbacks, so it holds up under
-Bootstrap too). Its health tiles are a container query: seven on one row down to a 1280 px
+the browser's cache; written through Bootstrap's own variables with literal fallbacks, so it
+needs no theme of its own). Its health tiles are a container query: seven on one row down to a 1280 px
 window (the detail line goes first), then two balanced rows. The idea --
 one screen that answers "is this access point healthy, and if not, where?" -- is
 luci-theme-vantage's dashboard; the implementation is this repo's own and reads only what
@@ -185,53 +180,50 @@ The ACL `luci-app-openuf` gained the read-only grants the page needs (`system bo
 `mac80211_hwsim` radios (an AP "Halo Lab" and a station on the second radio that joins it,
 so a real association shows), light and dark, 1440 px, 960 px and 390 px.
 
-## The Halo theme (luci-theme-halo, 2026-10-18; reworked 2026-10-19)
+## The Halo theme (luci-theme-halo, 2026-10-18; discontinued 2027-01-01)
 
-A full LuCI theme modelled on UniFi Network, meant to stand alone, and the same tokens as the
-device page so the two read as one product. The 2026-10-19 rework replaced a plain sidebar
-(which read as Bootstrap recoloured) with UniFi's two-level navigation and a set of
-stock-page tidy-ups, after a look at luci-theme-vantage (anothaDev, GPL-3.0) for what makes a
-LuCI theme feel like a product rather than a reskin. Ideas were taken from it; its code was
-not (Halo is Apache-2.0): the shell, script and stylesheet are Halo's own.
+`package/luci-theme-halo` was a third package: a full LuCI theme modelled on UniFi Network
+(one sidebar in three shapes, cards, meters, light and dark), offered by `setup.sh` and by
+`openuf deps --install` where the flash had 4 MB to spare, and attached to every release from
+v0.2.0. The owner discontinued it on 2027-01-01: the dashboard and the device page are what
+openUF needs from a web interface, both carry their own styles, and a whole theme is a second
+product to keep working against every LuCI change. The package directory, its build and its
+install paths are gone from the tree; its history is in git (the tag v0.5.2 is the last that has it).
 
-- **Shell** (`header.ut`, `menu-halo.js`): one sidebar with the hostname and model at its
-  head, a row per section (LuCI's menu level 1) with an icon and the name, the section's
-  pages nested under it (level 2; the open sections are remembered per browser), the
-  menu's deeper levels as a segmented control above the page, a top bar with the
-  breadcrumb and LuCI's indicators as pills (the unsaved-changes count as a badge, the
-  refresh dot pulsing). The sidebar has three shapes, chosen before first paint from
-  `data-nav` on `<html>` and kept current on resize: `side` (the full sidebar), `rail`
-  (icons only, the name on hover, the pages in a flyout -- on screens ≤ 1100 px, or
-  collapsed by the person with the button at the foot, `localStorage` `halo.nav`; the host
-  chip then shows in the top bar) and `bar` (phones ≤ 720 px: a bottom bar of sections and
-  a sheet of pages). An appearance toggle at the foot cycles automatic / light / dark
-  (`localStorage` `halo.theme`, applied before first paint); the Halo Dark / Halo Light
-  variants pin a scheme and hide it. The first version of the rework (same day) had an
-  icon rail with a separate page-list column; the user found the icons and their names
-  too far apart, hence the single sidebar.
-- **Content**: the page column is capped (1280 px; 1760 px for the dashboard) and centred on
-  a wider screen; cards with a full-bleed header row, tables edge to edge inside them, a
-  200 px label column with fields up to 400 px, one control height, sentence-case table
-  headers, tabular figures, form tabs underlined, a floating Save & Apply bar docked
-  bottom right (above the bottom bar on phones).
-- **Stock pages** (CSS where the markup allows, `menu-halo.js` where it does not): the
-  overview's memory table becomes one meter (in use / cache / free) and storage one thin bar
-  per mount, both rebuilt from LuCI's own table on every poll (the table stays, hidden);
-  `ui.itemlist` dumps ("Label: value<br>") become label / value grids; interface rows show a
-  property grid beside the device box; zone colours LuCI sets inline are tinted with the
-  colour as an edge; firewall targets and policies are coloured; a heading that only repeats
-  the breadcrumb is hidden from view and kept for screen readers; the overview's Hide / Show
-  labels are outlined pills; radio boxes get a band chip.
-- **Not adopted from Vantage, on purpose**: folding help text to one line, folding row
-  actions into a ⋯ menu, the command palette. The first two rewrite what LuCI draws and
-  were that theme's main source of regressions; none of the three is UniFi's idiom.
+What that leaves, and why:
 
-Every class `luci-theme-bootstrap` styles is covered, with its mechanics for the dropdown,
-dynamic list, tooltip, modal overlay and the narrow-screen table collapse carried over
-(Apache-2.0, credited in the file). Checked in the QEMU VM on 2026-10-19: login, Status
-overview (light and dark), Interfaces and its edit modal, System (form tabs), Firewall zones,
-openUF's own pages, the 960 px flyout, the 390 px bottom bar and sheet, the appearance
-toggle. Not yet on a real AP (both lab APs are production).
+- **Nothing installs or updates it.** `setup.sh` has no theme question (`--theme` and
+  `--no-theme` are still accepted, so an unattended command line from before keeps working;
+  `--theme` warns). `openuf deps --install` adds no theme and `--check` has no `theme`
+  member. `openuf ota` updates `openuf` and `luci-app-openuf` only, also from a release that
+  still attaches the theme (`--tag`, the way back).
+- **An installed theme is left alone.** The two production APs have it. An unattended update
+  that changed how all of LuCI looks would be the surprise; a theme whose files are on the
+  device keeps rendering. The updater, `openuf deps --install` and `setup.sh` each say that
+  it is discontinued and name the command below.
+- **`openuf deps --remove-theme` is the way out, and the order in it is the point.** The
+  theme's uci-defaults had set `luci.main.mediaurlbase=/luci-static/halo` on a first install
+  (or the user picked `halo-dark`/`halo-light`) and registered `luci.themes.Halo`,
+  `HaloDark` and `HaloLight`. The command points LuCI at another theme FIRST -- Bootstrap
+  when its templates are on the disk, else another registered theme, else it installs
+  `luci-theme-bootstrap`, else it refuses and the theme stays -- then removes the package,
+  deletes the three entries and clears LuCI's caches; a removal the package manager refuses
+  puts `mediaurlbase` back. A theme the user had already switched away from is removed
+  without touching their choice. The package's own postrm resets to Bootstrap without
+  checking that Bootstrap is installed, which is why a bare `apk del luci-theme-halo` is
+  not what the documentation gives. `tests/test_deps.lua` covers each branch against stubs;
+  it has not been run on a device.
+- **`luci-theme-bootstrap` on a device that had no LuCI.** `luci-app-openuf` depends on
+  `luci-base`, which brings no theme, and LuCI renders nothing without one; Halo used to be
+  that theme where it was accepted. `setup.sh`'s web install now adds `luci-theme-bootstrap`
+  to its optional packages when no theme's templates are on the disk. It is not a package
+  dependency: that would pull Bootstrap onto a device that runs another theme, and make an
+  update depend on the feeds.
+- **The dashboard keeps Halo's token names as the first choice in its variable chains**
+  (`dashboard.css`), with Bootstrap's own variables second and literals last, so it is
+  right under Bootstrap and still right on a device that keeps the theme. The device page
+  never read a theme's variables.
+- The logo the README shows moved from the theme to `docs/logo.svg`.
 
 ## Release workflow (GitHub Actions)
 
@@ -289,8 +281,7 @@ MAC. `setup.sh` is therefore the one entry point and never mixes the two:
 
 - its interview asks **headless?** (default no): the web install fetches the `.apk`/`.ipk`
   files of the latest GitHub release (`OPENUF_RELEASE_URL`, or `OPENUF_PKG_DIR` for files
-  already on the device), installs `openuf` + `luci-app-openuf` (+ `luci-theme-halo` when
-  wanted and present in the release) in one transaction with `apk add --allow-untrusted` /
+  already on the device), installs `openuf` + `luci-app-openuf` in one transaction with `apk add --allow-untrusted` /
   `opkg install`, writes the answers to `/etc/config/openuf` (a generated profile as the
   `custom` device + `port` sections), creates the adoption account through the new
   `openuf bootstrap-account` (`hook/openuf-bootstrap.sh`) and removes a leftover
@@ -330,13 +321,15 @@ declarations across the whole file (the cascade order goes with it) and rebuilds
 shorthands by splitting on spaces, so `margin: calc(-1 * var(--card-py)) …` came out as
 `margin:calc(-1;` -- an unclosed paren the browser reads as one declaration running to the end
 of the file. Chrome kept 145 of the theme's 869 rules; the login page had no styling and the
-sidebar neither opened nor collapsed. `luci-theme-halo` and `luci-app-openuf` now set
+sidebar neither opened nor collapsed (the Halo theme's, discontinued 2027-01-01; the
+dashboard's stylesheet lost 17 of its 143 rules the same way). `luci-app-openuf` sets
 `LUCI_MINIFY_CSS:=0` (luci-theme-footstrap's precedent, for `:has()` and `color-mix()`). JS
 minification stays on: jsmin's output for these files is byte for byte what the device ran,
 passes a syntax check, and keeps template and regex literals intact.
 
-The release workflow attaches `luci-theme-halo` since this branch; v0.1.8 and earlier ship
-only `openuf` and `luci-app-openuf`, so a web install from those says so and skips the theme.
+The release workflow attached `luci-theme-halo` from v0.2.0 until the theme was discontinued
+on 2027-01-01; releases after that ship `openuf` and `luci-app-openuf` only, as v0.1.8 and
+earlier did.
 
 ## Order of work
 

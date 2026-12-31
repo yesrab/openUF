@@ -24,7 +24,9 @@ PKG_MAINTAINER:=Yesrab Ali <yesrab.ali111@gmail.com>
 # shorthands by splitting on spaces -- `margin: calc(-1 * var(--card-py)) ...`
 # came out as `margin:calc(-1;`, an unclosed paren that made the browser
 # discard the five hundred rules after it. Seen on the v0.2.2 packages (AP2,
-# 2026-10-26): an unstyled login page and a sidebar that could not be used.
+# 2026-10-26): an unstyled login page and a sidebar that could not be used
+# (the Halo theme's, discontinued 2027-01-01), and this package's
+# dashboard.css short of 17 of its 143 rules.
 # luci-theme-footstrap opts out for the same reason. jsmin stays: its output
 # for these files is byte-for-byte what the device ran, and it keeps template
 # literals and regex literals intact (checked with luci-base's jsmin.c).

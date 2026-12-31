@@ -83,14 +83,18 @@ openuf/
                     openuf-convert.sh (/usr/sbin/openuf-convert: setup.sh's AP
                     conversion as --check/--convert/--revert), openuf-deps.sh
                     (/usr/sbin/openuf-deps, `openuf deps`: what openUF needs
-                    installed as JSON and the basic-to-full wpad swap), openuf-roaming.sh (`openuf roaming`: the
-                    rrb-unifi install LuCI offers after setup), openuf-ota.sh
+                    installed as JSON, the basic-to-full wpad swap, and --remove-theme for a
+                    device that still has the discontinued Halo theme), openuf-roaming.sh (`openuf roaming`: the
+                    rrb-unifi install LuCI offers after setup), openuf-airview.sh (`openuf airview`:
+                    installs the separate openuf-airview package for this architecture and
+                    enables its plugin; setup.sh question 8 and LuCI's button run it), openuf-ota.sh
                     (`openuf ota`: the latest GitHub release, checked and installed
                     for either install kind; the LuCI overview's Updates section)
   etc/init.d/openuf procd service: announce + inform instances; finds either prefix
-package/            the OpenWrt feed: openuf (net/), luci-app-openuf (the LuCI pages, the device
-                    page htdocs/openuf/ and its gate root/usr/share/ucode/openuf/gate.uc) and
-                    luci-theme-halo (see PACKAGING.md)
+package/            the OpenWrt feed: openuf (net/) and luci-app-openuf (the LuCI pages, the
+                    device page htdocs/openuf/ and its gate root/usr/share/ucode/openuf/gate.uc).
+                    luci-theme-halo was a third until it was discontinued on 2027-01-01
+                    (PACKAGING.md, "The Halo theme")
 setup.sh            guided installer: AP conversion + deps + install
 install.sh          file/service install and dependency resolution
 update.sh           on-device updater (installed as openuf-update): backup, install keeping

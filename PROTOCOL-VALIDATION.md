@@ -2980,6 +2980,29 @@ Verification:
   on ath79 and filogic. No Passpoint-style claim is made for a real guest: no guest client
   has ever reached a garden site through openUF.
 
+## Spectrum Analyzer (Network 11.2): a WebRTC session brokered through the inform, 2027-01-01
+
+The Environment tab's Spectrum Analyzer is not inform data. The controller only brokers a
+WebRTC data channel between the browser and the device, with the same three commands its
+device debug terminal uses. openUF implements none of it itself: `plugins.lua` routes the
+commands and merges the fields for a plugin (PLUGINS.md, "Controller commands and the inform
+payload"), and the airview plugin with its native helper is a separate project
+(`openuf-airview`; its PROTOCOL.md carries the data-channel format).
+
+| Step | Mechanism | Evidence |
+|---|---|---|
+| The switch appears | a `scan_radio_table` entry with `radio_caps2` bit `0x40` | **Live**, 11.2.51, AP2 with `debug_payload_extra`: the switch appeared for the device, and not without the bit |
+| The controller agrees to a session | device connected and `fw_caps` bit `0x4`; otherwise HTTP 400 `api.err.InvalidTarget` | **Live**: 400 without the bit, a command with it. Decompiled 10.6.111 names the gate (`hasFirmwareCapability(4)`) |
+| Controller to device | `cmd: build-ssh-session` `{uuid, stun, turn, username, password, ttl}` | **Live**: captured in AP2's ledger (`stun` and `turn` were `global.*.twilio.com:3478`, `ttl` -1) |
+| Device to controller | top-level inform fields `ssh_sdp_offer_id` (the uuid), `ssh_sdp_offer` (a complete, non-trickle SDP offer), `ssh_session_table` (`[{uuid, state}]`) | Decompiled 10.6.111 only. Read only when `fw_caps` has `0x4` |
+| Controller to device | `cmd: ssh-sdp-answer` `{uuid, sdpanswer}`, `cmd: close-ssh-session` `{uuid}` | Decompiled 10.6.111 only |
+| Browser to device | the browser is the WebRTC callee; it opens the data channel `airview.1`, sends `{"width":1}` and reads JSON lines | Web app of 10.6.111, and a real Chrome against the helper on a dev machine (2027-01-01). **Not yet run through a controller end to end** |
+
+What this means for openUF itself: it claims neither bit. A plugin's `inform` callback may
+add them (`fw_caps` and `scan_radio_caps2` in its result), and must only while it can serve
+the session; `inform.lua` ORs them in after its own masks. An unhandled `build-ssh-session`
+still lands in the ledger, as before.
+
 ## Feature matrix
 
 Every controller-UI control exercised against a live openUF device. "Confirmed" means driven

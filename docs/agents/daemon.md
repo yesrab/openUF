@@ -28,6 +28,18 @@ Wireless provisioning is in [wireless.md](wireless.md); VLANs and the switch in
   cache the result lands in all live in the daemon; a second implementation in the hook
   would drift. A request older than the cutoff is what a stopped daemon leaves behind, and
   firing it at the next boot would land in hostapd's ACS sweep.
+- **A plugin can handle a controller command and add to the inform payload (2027-01-01);
+  openUF still claims nothing for it.** In `inform.lua` the plugin `cmd` hook is the LAST
+  branch before the ledger, so a plugin can never shadow a command openUF handles, and a
+  command no plugin takes is recorded as unhandled exactly as before. The `inform` hook runs
+  after openUF's own masks and before `debug_payload_extra`: its `fw_caps` bits are ORed in
+  on the UNSIGNED form (`plugins.bor`; `bit.bor` would wrap above 2^31) and the field is
+  re-signed, its `scan_radio_caps2` goes onto the `scan_radio_table` entry of that radio
+  NAME (an entry is created for a radio that has none; an unknown name is dropped), and its
+  `fields` only fill keys the payload does not have. Built for the Spectrum Analyzer, which
+  is `fw_caps` 0x4 + `radio_caps2` 0x40 and three session commands
+  (PROTOCOL-VALIDATION.md, "Spectrum Analyzer"). The callbacks run inside the inform loop: a
+  plugin that blocks there stalls every inform.
 - **A capability bit is claimed only where a device-side probe passes**, and the probe is
   cached: `sae_supported` (`radio_caps2` 0x1/0x2), `owe_supported` (0x8), `airtime.supported`
   (`wifi_caps` 0x20), `ppsk_supported` (0x100000), `hs20_supported` (`fw_caps` 0x800000 +

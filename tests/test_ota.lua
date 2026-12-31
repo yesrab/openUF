@@ -86,8 +86,11 @@ return {
 			assert_eq(d.tag, "v0.5.0", "and its tag")
 			assert_true(d.newer, "0.5.0 is newer than 0.4.1")
 			assert_eq(d.url, "https://github.com/yesrab/openUF/releases/tag/v0.5.0", "release notes")
+			-- The fixture is a release from before the Halo theme was
+			-- discontinued (2027-01-01) and still attaches it, and this device
+			-- still has it: the updater neither updates nor reinstalls it.
 			assert_eq(table.concat(d.packages, ","), "openuf,luci-app-openuf",
-				"the theme is at the release's version already and is left out")
+				"the discontinued theme is not the updater's to touch")
 			assert_eq(d.error, cjson.null, "no error")
 		end
 	},
@@ -149,7 +152,9 @@ return {
 		fn = function()
 			if not have_script() then return end
 			-- --plan-of is the way back's plan, so it lists every installed
-			-- package the release has, the theme at an unchanged version too.
+			-- package the release has -- except the Halo theme (discontinued
+			-- 2027-01-01): an update leaves an installed one alone, so there
+			-- is nothing of it to put back, though this release attaches it.
 			local run, root, done = device("apk", "0.4.1", nil,
 				{openuf = "0.4.1-r1", ["luci-app-openuf"] = "0.4.1-r1", ["luci-theme-halo"] = "1.1.0-r1"})
 			run("--plan-of " .. FIX .. "release.json " .. root .. "/plan")
@@ -164,10 +169,8 @@ return {
 			-- this repository's API is replaced by "-", the file itself kept.
 			assert_eq(plan, "openuf openuf-0.5.0-r1.apk " .. base .. "openuf-0.5.0-r1.apk " .. sha
 					.. " https://api.github.com/repos/yesrab/openUF/releases/assets/7000\n"
-				.. "luci-app-openuf luci-app-openuf-0.5.0-r1.apk " .. base .. "luci-app-openuf-0.5.0-r1.apk " .. sha .. " -\n"
-				.. "luci-theme-halo luci-theme-halo-1.1.0-r1.apk " .. base .. "luci-theme-halo-1.1.0-r1.apk " .. sha
-					.. " https://api.github.com/repos/yesrab/openUF/releases/assets/7004\n",
-				"three packages, the release's own URLs, sha256 each; not openuf-crypto, not another host's 9.9.9")
+				.. "luci-app-openuf luci-app-openuf-0.5.0-r1.apk " .. base .. "luci-app-openuf-0.5.0-r1.apk " .. sha .. " -\n",
+				"two packages, the release's own URLs, sha256 each; not the theme, not openuf-crypto, not another host's 9.9.9")
 		end
 	},
 	{

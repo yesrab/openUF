@@ -1,8 +1,8 @@
 /*
  * openUF portal. Self-contained on purpose: it must look right on a router
  * with no LuCI theme beyond the default, so no theme files, no web fonts and
- * no images beyond inline SVG. The tokens below are the same ones
- * luci-theme-halo is built on, so the two read as one product.
+ * no images beyond inline SVG. Every token it uses is defined below; nothing
+ * here reads a variable from LuCI or from a theme.
  */
 :root {
 	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;

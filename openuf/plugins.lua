@@ -57,6 +57,21 @@
 
 	A plugin is arbitrary Lua running as root, exactly as conf.lua is. This
 	module is a hook, not a sandbox.
+
+	Two optional callbacks are this tree's own (2027-01-01), additive under
+	the same `api = 1` as the contract allows, so an upstream plugin is
+	unaffected and a plugin that has them still loads on an openUF that
+	does not call them:
+
+	    cmd    = function(name, msg, ctx)  -> true when the plugin took it
+	    inform = function(ctx)             -> {fields=, fw_caps=, scan_radio_caps2=}
+
+	They exist for one kind of feature: a controller function whose device
+	half is a separate program (the first is the Spectrum Analyzer, a WebRTC
+	stream the controller only brokers with `build-ssh-session` and friends).
+	openUF itself can neither run that program nor tell whether it is
+	installed, so it cannot claim the capability bit; the plugin that brings
+	the program can do both. See M.cmd and M.inform for the limits.
 ]]--
 
 local M = {}
@@ -303,6 +318,148 @@ function M.vap_options(extra, vap, cfg, env)
 		end
 	end
 	return extra
+end
+
+-- ─── Controller commands and the inform payload ─────────────────────────────
+
+local function hook_ctx(p)
+	return {
+		read_file = M._read_file,
+		util      = make_util(),
+		log       = function(msg) M._log(p.name .. ": " .. tostring(msg)) end,
+	}
+end
+
+-- A controller `cmd` openUF has no handler for, offered to each enabled
+-- plugin's `cmd` callback in order until one returns true. `msg` is a copy of
+-- the whole decoded message (a session command carries TURN credentials the
+-- plugin needs, so nothing is redacted: the plugin is root already). Returns
+-- true when a plugin took it; the caller then keeps it out of the unhandled
+-- ledger. A plugin that raises is logged and counts as "not mine". Never raises.
+function M.cmd(name, msg, cfg)
+	for _, p in ipairs(M.enabled(cfg)) do
+		if type(p.mod.cmd) == "function" then
+			local ok, took = pcall(p.mod.cmd, name,
+				type(msg) == "table" and copy(msg) or {}, hook_ctx(p))
+			if not ok then
+				M._log(string.format("%s: cmd %s raised: %s", p.name,
+					tostring(name), tostring(took)))
+			elseif took == true then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Why `v` cannot go into the JSON payload, or nil. cjson raises on a function
+-- or userdata anywhere in the tree, and that raise would cost the whole inform.
+local function bad_json(v, depth)
+	local t = type(v)
+	if t == "string" or t == "boolean" then return nil end
+	if t == "number" then
+		-- NaN and the infinities are not JSON; cjson raises on them too.
+		if v ~= v or v == math.huge or v == -math.huge then return "not a finite number" end
+		return nil
+	end
+	if t ~= "table" then return "a " .. t end
+	if depth > 8 then return "nested too deep" end
+	for k, e in pairs(v) do
+		if type(k) ~= "string" and type(k) ~= "number" then return "keyed by a " .. type(k) end
+		local why = bad_json(e, depth + 1)
+		if why then return why end
+	end
+	return nil
+end
+
+-- A capability mask from a plugin: a non-negative integer below 2^31, or nil.
+-- Bit 31 is openUF's own (the sign bit of fw_caps, see inform.lua) and a
+-- fraction or a negative number is a plugin bug, not a mask.
+local function mask(v)
+	if type(v) ~= "number" or v < 0 or v >= 2147483648 or v ~= math.floor(v) then
+		return nil
+	end
+	return v
+end
+
+-- OR two masks below 2^32 by arithmetic. Not util.bit(): luabitop works on
+-- signed 32-bit values and openUF's fw_caps has bit 31 set.
+function M.bor(a, b)
+	local out, bitv = 0, 1
+	for _ = 1, 32 do
+		if a % 2 == 1 or b % 2 == 1 then out = out + bitv end
+		a, b, bitv = math.floor(a / 2), math.floor(b / 2), bitv * 2
+	end
+	return out
+end
+
+-- What the enabled plugins add to this inform. `env.radios` is the list of
+-- this device's radios as the payload names them ({name=, radio=, ifname=}),
+-- handed to each plugin as ctx.radios. Returns
+--
+--   fields            {key = value}: extra TOP-LEVEL payload members. The
+--                     caller adds only keys the payload does not already
+--                     have, so a plugin cannot rewrite what openUF reports.
+--   fw_caps           bits to OR into fw_caps
+--   scan_radio_caps2  {[radio name] = bits}: radio_caps2 of that radio's
+--                     scan_radio_table entry (what gates the Spectrum
+--                     Analyzer, RADIO_CAP2_SPECTRAL 0x40)
+--
+-- merged over all plugins; a later plugin does not replace an earlier one's
+-- field. The rule that openUF never claims a bit it cannot honour stands: a
+-- plugin claims a bit only while the thing behind it is installed and
+-- working, and answers for it. A plugin that raises or returns something
+-- that is not JSON is logged and contributes nothing. Never raises.
+function M.inform(cfg, env)
+	local out = {fields = {}, fw_caps = 0, scan_radio_caps2 = {}}
+	for _, p in ipairs(M.enabled(cfg)) do
+		if type(p.mod.inform) == "function" then
+			local ctx = hook_ctx(p)
+			ctx.radios = copy(env and env.radios or {})
+			local ok, res = pcall(p.mod.inform, ctx)
+			local err
+			if not ok then
+				err = "raised: " .. tostring(res)
+			elseif res ~= nil and type(res) ~= "table" then
+				err = "returned a " .. type(res)
+			elseif res then
+				if res.fields ~= nil and type(res.fields) ~= "table" then
+					err = "fields is a " .. type(res.fields)
+				end
+				for k, v in pairs(not err and res.fields or {}) do
+					local why = type(k) ~= "string" and "a field name is not a string"
+						or bad_json(v, 0)
+					if why then err = "field '" .. tostring(k) .. "': " .. why; break end
+				end
+				if not err and res.fw_caps ~= nil and not mask(res.fw_caps) then
+					err = "fw_caps is not a mask below 2^31"
+				end
+				if not err and res.scan_radio_caps2 ~= nil then
+					if type(res.scan_radio_caps2) ~= "table" then
+						err = "scan_radio_caps2 is not a table keyed by radio name"
+					else
+						for name, bits in pairs(res.scan_radio_caps2) do
+							if type(name) ~= "string" or not mask(bits) then
+								err = "scan_radio_caps2 has a bad entry"; break
+							end
+						end
+					end
+				end
+			end
+			if err then
+				M._log(string.format("%s: inform ignored: %s", p.name, err))
+			elseif res then
+				for k, v in pairs(res.fields or {}) do
+					if out.fields[k] == nil then out.fields[k] = v end
+				end
+				out.fw_caps = M.bor(out.fw_caps, res.fw_caps or 0)
+				for name, bits in pairs(res.scan_radio_caps2 or {}) do
+					out.scan_radio_caps2[name] = M.bor(out.scan_radio_caps2[name] or 0, bits)
+				end
+			end
+		end
+	end
+	return out
 end
 
 return M

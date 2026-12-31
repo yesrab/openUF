@@ -476,4 +476,111 @@ return {
 			end
 		end
 	},
+	{
+		name = "plugins: a controller cmd goes to the first plugin whose cmd callback takes it",
+		fn = function()
+			local files = {
+				a = "return {name='a', api=1, vap_options=function() end}",
+				b = "return {name='b', api=1, vap_options=function() end,\n"
+					.. "cmd=function(name, msg, ctx) SEEN_B = name .. ':' .. tostring(msg.uuid)\n"
+					.. "msg.uuid = 'changed' return name == 'build-ssh-session' end}",
+				c = "return {name='c', api=1, vap_options=function() end,\n"
+					.. "cmd=function(name) SEEN_C = name return true end}",
+			}
+			with_plugins(files, function()
+				SEEN_B, SEEN_C = nil, nil
+				local msg = {cmd = "build-ssh-session", uuid = "u1"}
+				assert_true(plugins.cmd("build-ssh-session", msg, cfg_of("a", "b", "c")),
+					"taken")
+				assert_eq(SEEN_B, "build-ssh-session:u1", "b saw the name and the body")
+				assert_nil(SEEN_C, "and c was not asked after b took it")
+				assert_eq(msg.uuid, "u1", "a plugin gets a copy, not the caller's table")
+				assert_true(plugins.cmd("mesh-halt", {}, cfg_of("a", "b", "c")),
+					"b declines, c takes it")
+				assert_eq(SEEN_C, "mesh-halt", "in list order")
+				assert_eq(plugins.cmd("mesh-halt", {}, cfg_of("a", "b")), false,
+					"nobody took it: the caller ledgers it")
+				assert_eq(plugins.cmd("mesh-halt", {}, cfg_of()), false, "no plugins at all")
+				SEEN_B, SEEN_C = nil, nil
+			end)
+		end
+	},
+	{
+		name = "plugins: a cmd callback that raises is logged and counts as not handled",
+		fn = function()
+			with_plugins({p = "return {name='p', api=1, vap_options=function() end,\n"
+					.. "cmd=function() error('boom') end}"}, function(logged)
+				assert_eq(plugins.cmd("x", {}, cfg_of("p")), false, "not handled")
+				assert_true(has_log(logged, "cmd x raised"), "and the log says why")
+			end)
+		end
+	},
+	{
+		name = "plugins: bor works above 2^31, where luabitop's signed values would not",
+		fn = function()
+			assert_eq(plugins.bor(0, 0), 0, "nothing")
+			assert_eq(plugins.bor(4, 4), 4, "idempotent")
+			assert_eq(plugins.bor(0x101110, 0x4), 0x101114, "a plain mask")
+			assert_eq(plugins.bor(2148537104, 4), 2148537108, "0x80101110 | 0x4")
+		end
+	},
+	{
+		name = "plugins: inform merges fields and capability bits from every plugin",
+		fn = function()
+			local files = {
+				a = "return {name='a', api=1, vap_options=function() end,\n"
+					.. "inform=function(ctx) RADIOS = #ctx.radios\n"
+					.. "return {fields={ssh_session_table={}, shared='a'}, fw_caps=4,\n"
+					.. "scan_radio_caps2={radio1=64}} end}",
+				b = "return {name='b', api=1, vap_options=function() end,\n"
+					.. "inform=function() return {fields={shared='b', other=1}, fw_caps=8,\n"
+					.. "scan_radio_caps2={radio1=1, radio0=64}} end}",
+				quiet = "return {name='quiet', api=1, vap_options=function() end,\n"
+					.. "inform=function() return nil end}",
+			}
+			with_plugins(files, function(logged)
+				RADIOS = nil
+				local add = plugins.inform(cfg_of("a", "b", "quiet"),
+					{radios = {{name = "radio0"}, {name = "radio1"}}})
+				assert_eq(RADIOS, 2, "ctx.radios is the device's radio list")
+				assert_eq(add.fw_caps, 12, "bits are OR'ed")
+				assert_eq(add.scan_radio_caps2.radio1, 65, "per radio too")
+				assert_eq(add.scan_radio_caps2.radio0, 64, "a radio only one names")
+				assert_eq(add.fields.shared, "a", "the first plugin's field stands")
+				assert_eq(add.fields.other, 1, "and the second adds its own")
+				assert_eq(#logged, 0, "nil from a plugin is not an error")
+				local none = plugins.inform(cfg_of(), {})
+				assert_eq(none.fw_caps, 0, "no plugin, no bits")
+				assert_nil(next(none.fields), "and no fields")
+				RADIOS = nil
+			end)
+		end
+	},
+	{
+		name = "plugins: an inform result that cannot be JSON, or a bad mask, is dropped whole",
+		fn = function()
+			local function src(ret)
+				return "return {name='p', api=1, vap_options=function() end,\n"
+					.. "inform=function() " .. ret .. " end}"
+			end
+			for _, case in ipairs({
+				{"return {fields={f=function() end}, fw_caps=4}", "field 'f'"},
+				{"return {fields={n=0/0}}", "not a finite number"},
+				{"return {fw_caps=-4}", "fw_caps is not a mask"},
+				{"return {fw_caps=2147483648}", "fw_caps is not a mask"},
+				{"return {fw_caps=4.5}", "fw_caps is not a mask"},
+				{"return {scan_radio_caps2=64}", "scan_radio_caps2 is not a table"},
+				{"return {scan_radio_caps2={radio0='x'}}", "bad entry"},
+				{"return 7", "returned a number"},
+				{"error('boom')", "raised"},
+			}) do
+				with_plugins({p = src(case[1])}, function(logged)
+					local add = plugins.inform(cfg_of("p"), {radios = {}})
+					assert_eq(add.fw_caps, 0, case[1] .. ": no bits")
+					assert_nil(next(add.fields), case[1] .. ": no fields")
+					assert_true(has_log(logged, case[2]), case[1] .. ": logged as " .. case[2])
+				end)
+			end
+		end
+	},
 }

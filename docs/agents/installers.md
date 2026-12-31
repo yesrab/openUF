@@ -57,6 +57,15 @@ Other things to preserve:
   5.1 with luabitop).
 - **Value-taking options** must go through `need_val`, or a forgotten value silently
   configures the empty string.
+- **No theme is installed, and two leftovers of the one that was are deliberate**
+  (`luci-theme-halo`, discontinued 2027-01-01). `--theme`/`--no-theme` still parse, so an
+  unattended command line from before does not die on an unknown option. And the web install
+  adds `luci-theme-bootstrap` to `OPTIONAL` when no theme's templates are on the disk:
+  `luci-app-openuf` depends on `luci-base`, which brings no theme, and LuCI renders nothing
+  without one (Halo used to fill that gap on a device that had no LuCI). An installed Halo is
+  named and left alone here, by `openuf deps --install` and by `openuf ota`; only `openuf deps
+  --remove-theme` removes it, after moving `luci.main.mediaurlbase` to a theme that exists
+  (docs/agents/luci.md; `tests/test_deps.lua`).
 
 ### Testing it without hardware
 
@@ -163,6 +172,35 @@ at startup. `install.sh uninstall` still removes both.
   retried without validation now, announced with the device's clock; `FETCH_WHY` carries the
   reason into the caller's message. `openuf-ota.sh` and `openuf-roaming.sh` never drop
   validation.
+
+## Changing `openuf-airview.sh` (`openuf airview`: setup.sh question 8, the LuCI button)
+
+- **One script does the install for all three callers.** `setup.sh` (question 8, default no,
+  `--airview`/`--no-airview`) runs the INSTALLED tree's hook after openUF is in; it holds no
+  copy of the logic and no pin. The pin is `AIRVIEW_TAG` in the hook, one place.
+- **It installs a native package, picked by name**: `openuf-airview-<version>-<series>-<arch>.<ipk|apk>`
+  from `DISTRIB_ARCH` and the first two parts of `DISTRIB_RELEASE` in `/etc/openwrt_release`.
+  The plugin project's release workflow produces exactly those names; change one side and the
+  other finds nothing. A snapshot has no series and is refused before any download. A release
+  that exists without a file for this device says "no package for <arch>", not "download
+  failed".
+- **The `.sha256` comes from the same release as the file.** It catches a damaged download and
+  nothing more; unlike rrb-unifi's plugin there is no checksum pinned in this tree, because
+  there is one binary per architecture and series. What is pinned is the tag.
+- **It refuses an openUF without the plugin callbacks** (`grep 'M\.inform' plugins.lua`): the
+  plugin would load there and do nothing, which reads as a broken install.
+  `tests/test_airview_hook.lua` holds this tree's `plugins.lua` to that pattern.
+- The package ships the plugin under `/usr/share/openuf-airview`; the hook copies it to
+  `/etc/openuf/plugins` and adds the `plugins.enabled` line, then restarts openUF once, only
+  when something was placed. `--remove` is CLI only (not in the ACL).
+- `OPENUF_AIRVIEW_ROOT` moves every path under a scratch root and `OPENUF_AIRVIEW_FILE` hands
+  in a package file: the tests use both with a stub `apk`. Run on the test VM on
+  2027-01-01 as far as it can go without a release: `--status`, and `--install` ending in
+  "release v0.1.0 ... was not found on GitHub". **No release of the plugin project exists
+  yet**, so a real download and package install have never run. That first VM run blamed
+  "no connection to github.com" for the missing release (the API's 404 was ignored and the
+  second route timed out); an HTTP error from the API now ends the install with the true
+  reason.
 
 ## Changing `openuf-roaming.sh` (`openuf roaming`, the LuCI "Install rrb-unifi" button)
 

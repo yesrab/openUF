@@ -16,9 +16,9 @@
 #
 #   1. interview     every question, before anything is changed
 #   2. packages      needs working internet, so it MUST precede step 4
-#   3. openUF        the OpenWrt packages (openuf, luci-app-openuf, and the
-#                    Halo theme if wanted) from the latest release, or --
-#                    headless -- the daemon alone as files under /opt/openuf;
+#   3. openUF        the OpenWrt packages (openuf and luci-app-openuf)
+#                    from the latest release, or -- headless -- the daemon
+#                    alone as files under /opt/openuf;
 #                    then the configuration and the adoption account. One or
 #                    the other: a device carrying both copies has shown up in
 #                    a controller as two devices
@@ -61,6 +61,9 @@ OPENUF_RELEASE_URL=${OPENUF_RELEASE_URL:-"https://api.github.com/repos/$OPENUF_R
 # RRB_UNIFI_TAG=latest asks GitHub for the newest release instead (its plugin
 # must still declare api 1); any other tag is taken as given.
 RRB_UNIFI_REPO=${RRB_UNIFI_REPO:-d-malinowski/unifi-openwrt-roaming}
+# Shown in question 8 only; the release it installs is pinned in
+# openuf/hook/openuf-airview.sh, which does the install.
+AIRVIEW_REPO=${OPENUF_AIRVIEW_REPO:-yesrab/openuf-airview}
 RRB_UNIFI_RELEASE_URL=${RRB_UNIFI_RELEASE_URL:-"https://api.github.com/repos/$RRB_UNIFI_REPO/releases/latest"}
 RRB_UNIFI_TAG=${RRB_UNIFI_TAG:-v1.5.1}
 # sha256 of openuf-plugin/rrb-unifi.lua at the pinned tag: a re-tagged or
@@ -223,8 +226,8 @@ OPT_EXCLUSIVE=""       # ""=ask 1=yes 0=no  (conf.use_only_unifi_wlan)
 OPT_L2=""              # ""=derive 1=on 0=off
 OPT_COUNTRY=""         # ""=ask; "none" or a 2-letter code
 HEADLESS=""            # ""=ask 1=daemon only, as files  0=the packages, with LuCI
-OPT_THEME=""           # ""=ask 1=yes 0=no  (luci-theme-halo; web install only)
 OPT_ROAMING=""         # ""=ask 1=yes 0=no  (rrb-unifi: 802.11r with genuine UniFi APs)
+OPT_AIRVIEW=""         # ""=ask 1=yes 0=no  (airview: the controller's Spectrum Analyzer)
 DO_REBOOT=""           # ""=ask 1=yes 0=no
 KEEP_WORK=0
 
@@ -270,12 +273,13 @@ is asked interactively (or takes its default under --yes).
                             from the latest release (default), or only the
                             daemon as files under /opt/openuf, nothing added
                             to LuCI (headless)
-      --theme / --no-theme  with --web: also the Halo LuCI theme (default:
-                            yes with 4 MB free on the flash, else no)
       --unifi-roaming / --no-unifi-roaming
                             install d-malinowski's rrb-unifi, the translator
                             and openUF plugin for 802.11r fast roaming with
                             genuine UniFi access points (default: yes)
+      --airview / --no-airview
+                            install the airview plugin, which serves the
+                            controller's Spectrum Analyzer (default: no)
       --reboot / --no-reboot
                             reboot when done (default: yes)
       --keep-work           leave the downloaded tree in /tmp for inspection
@@ -318,10 +322,16 @@ while [ $# -gt 0 ]; do
 		--no-l2-announce)    OPT_L2=0 ;;
 		--web|--luci)        HEADLESS=0 ;;
 		--headless)          HEADLESS=1 ;;
-		--theme)             OPT_THEME=1 ;;
-		--no-theme)          OPT_THEME=0 ;;
+		# The Halo LuCI theme these two chose was discontinued on 2027-01-01.
+		# Both are still accepted, so an unattended command line written
+		# before then keeps working: --no-theme is what happens anyway, and
+		# --theme is told that nothing will be installed for it.
+		--theme)             warn "--theme: the Halo LuCI theme is discontinued (2027-01-01) and is not installed; LuCI keeps its own theme" ;;
+		--no-theme)          : ;;
 		--unifi-roaming)     OPT_ROAMING=1 ;;
 		--no-unifi-roaming)  OPT_ROAMING=0 ;;
+		--airview)           OPT_AIRVIEW=1 ;;
+		--no-airview)        OPT_AIRVIEW=0 ;;
 		--reboot)            DO_REBOOT=1 ;;
 		--no-reboot)         DO_REBOOT=0 ;;
 		--keep-work)         KEEP_WORK=1 ;;
@@ -662,7 +672,7 @@ fi
 # Phase 1b — the interview
 # ═══════════════════════════════════════════════════════════════════════════
 
-head1 "1/8  Access-point conversion"
+head1 "1/9  Access-point conversion"
 say "  openUF emulates a UniFi ACCESS POINT. A device still acting as a router"
 say "  fights the real gateway for DHCP and NAT, so this step strips the router"
 say "  role: no WAN interface, no DHCP server, no firewall, everything bridged."
@@ -707,7 +717,7 @@ if [ "$DO_AP_MODE" = 1 ]; then
 	esac
 fi
 
-head1 "2/8  Hardware profile (modelmap)"
+head1 "2/9  Hardware profile (modelmap)"
 say "  The profile describes YOUR board: radio names, ethernet sockets, status"
 say "  LED. The UniFi identity presented to the controller is separate: the"
 say "  profile picks it (U6-InWall for most; the Archer A7/C7 profile presents"
@@ -768,7 +778,7 @@ if [ "$MODELMAP" = auto ] && [ "$IS_DSA" != 1 ]; then
        correct dev.conf.vlan by hand, per openuf/modelmap/*.lua."
 fi
 
-head1 "3/8  Controller"
+head1 "3/9  Controller"
 say "  Leave blank to be discovered on this LAN (the controller's Devices page"
 say "  shows the AP by itself). Give an address when the controller is on"
 say "  another subnet, or to skip discovery entirely."
@@ -784,7 +794,7 @@ case "$OPT_CONTROLLER" in
 esac
 [ -n "$INFORM_URL" ] && ok "inform URL: $INFORM_URL"
 
-head1 "4/8  Adoption account"
+head1 "4/9  Adoption account"
 say "  L2 adoption works by the controller SSHing in and running"
 say "  'syswrapper.sh set-adopt'. Real Ubiquiti hardware ships an ubnt/ubnt"
 say "  login for exactly this; openUF can create a locked-down copy of it --"
@@ -799,7 +809,7 @@ if [ -z "$OPT_BOOTSTRAP" ]; then
 	fi
 fi
 
-head1 "5/8  SSIDs"
+head1 "5/9  SSIDs"
 say "  openUF only ever creates, edits or deletes wireless sections it named"
 say "  'openuf_*' -- your hand-made SSIDs are never rewritten. The question is"
 say "  whether they keep BROADCASTING alongside the controller's."
@@ -870,7 +880,7 @@ if [ -z "$OPT_L2" ]; then
 	fi
 fi
 
-head1 "6/8  Web interface"
+head1 "6/9  Web interface"
 say "  openUF can be managed from LuCI: a dashboard as LuCI's landing page,"
 say "  openUF's own pages (overview, settings, log) and the device page that"
 say "  fronts LuCI with the access point's status. That is the OpenWrt packages"
@@ -897,24 +907,18 @@ if [ "$HEADLESS" = 1 ]; then
        copy under $INSTALL_DIR. Either keep the packages (run again and answer
        the headless question with N) or remove them first:
          $([ "$PKG" = apk ] && echo 'apk del' || echo 'opkg remove') luci-app-openuf openuf"
-	OPT_THEME=0
 	ok "headless: the daemon as files under $INSTALL_DIR"
 else
 	[ "$HAS_LUCI" = 1 ] || info "LuCI is not installed; luci-app-openuf brings luci-base and uhttpd with it"
 	[ "$FILES_INSTALLED" = 1 ] && info "the file install under $INSTALL_DIR is removed once the packages are in (its state in $STATE_DIR stays)"
-	say ""
-	say "  The Halo theme restyles all of LuCI in the device page's look (light"
-	say "  and dark). It is cosmetic and about 130 KB on the flash; the device"
-	say "  has ${FREE_KB:-?} KB free."
-	if [ -z "$OPT_THEME" ]; then
-		_tdef=N
-		[ -n "$FREE_KB" ] && [ "$FREE_KB" -ge 4096 ] && _tdef=Y
-		if ask_yn "  Install the Halo theme for LuCI?" "$_tdef"; then OPT_THEME=1; else OPT_THEME=0; fi
-	fi
-	ok "web install: the openuf and luci-app-openuf packages$([ "$OPT_THEME" = 1 ] && echo ' and the Halo theme')"
+	# A device set up before 2027-01-01 may carry the discontinued Halo theme.
+	# It is said and left alone: removing it changes how all of LuCI looks,
+	# which is the owner's call (one command, named here).
+	pkg_installed luci-theme-halo && info "luci-theme-halo is installed: the theme is discontinued and no longer updated; it keeps working (to remove it later: openuf deps --remove-theme)"
+	ok "web install: the openuf and luci-app-openuf packages"
 fi
 
-head1 "7/8  Fast roaming with genuine UniFi access points"
+head1 "7/9  Fast roaming with genuine UniFi access points"
 say "  On a site that also has real UniFi access points, 802.11r fast roaming"
 say "  between them and this device needs a small translator: UniFi's hostapd"
 say "  frames the inter-AP key exchange differently from OpenWrt's. d-malinowski's"
@@ -929,7 +933,21 @@ if [ -z "$OPT_ROAMING" ]; then
 fi
 [ "$OPT_ROAMING" = 1 ] && ok "rrb-unifi: translator, service and openUF plugin" || ok "no UniFi roaming plugin"
 
-head1 "8/8  Summary"
+head1 "8/9  Spectrum Analyzer (the airview plugin)"
+say "  UniFi Network 11.2 and later has a Spectrum Analyzer in a device's"
+say "  Environment tab. The airview plugin (github.com/$AIRVIEW_REPO,"
+say "  GPL-3.0-or-later) serves it: a native WebRTC helper, about 2 MB of flash,"
+say "  installed as a package built for this device's architecture, and an"
+say "  openUF plugin. It offers the analyzer only for a radio whose driver it"
+say "  can read spectrum samples from, and no such reader exists yet: today it"
+say "  installs and stays silent. LuCI's openUF overview (or: openuf airview"
+say "  --install) can add it later."
+if [ -z "$OPT_AIRVIEW" ]; then
+	if ask_yn "  Install the airview plugin?" N; then OPT_AIRVIEW=1; else OPT_AIRVIEW=0; fi
+fi
+[ "$OPT_AIRVIEW" = 1 ] && ok "airview: WebRTC helper and openUF plugin" || ok "no airview plugin"
+
+head1 "9/9  Summary"
 say "  AP conversion     $([ "$DO_AP_MODE" = 1 ] && echo yes || echo 'no (left as a router)')"
 if [ "$DO_AP_MODE" = 1 ]; then
 	say "    WAN -> LAN      $([ "$AP_ABSORB_WAN" = 1 ] && echo yes || echo no)"
@@ -945,9 +963,10 @@ say "  Regdomain         $([ "$OPT_COUNTRY" = none ] && echo "the controller's" 
 if [ "$HEADLESS" = 1 ]; then
 	say "  Install           headless: files under $INSTALL_DIR, nothing in LuCI"
 else
-	say "  Install           packages openuf + luci-app-openuf$([ "$OPT_THEME" = 1 ] && echo ' + luci-theme-halo') (the LuCI dashboard and device page)"
+	say "  Install           packages openuf + luci-app-openuf (the LuCI dashboard and device page)"
 fi
 say "  UniFi roaming     $([ "$OPT_ROAMING" = 1 ] && echo 'rrb-unifi translator + openUF plugin (d-malinowski)' || echo no)"
+say "  Spectrum Analyzer $([ "$OPT_AIRVIEW" = 1 ] && echo 'airview helper + openUF plugin' || echo no)"
 if [ "$OPT_L2" = 0 ] && [ -z "$INFORM_URL" ]; then
 	warn "L2 discovery is off and no controller address was given, so nothing"
 	warn "will reach a controller. Set one later with:"
@@ -1020,6 +1039,15 @@ case "$INFORM_URL" in https*) OPTIONAL="$OPTIONAL luasec" ;; esac
 # packages go in here, in the packages phase, while this box is still the
 # router with internet; the tool itself is fetched below for the same reason.
 [ "$OPT_ROAMING" = 1 ] && OPTIONAL="$OPTIONAL ucode-mod-socket kmod-veth"
+# LuCI renders nothing without a theme, and luci-base -- all that
+# luci-app-openuf depends on -- brings none. On a device without LuCI the
+# Halo theme this script offered until 2027-01-01 was that theme, where it
+# was accepted; now it is LuCI's own. Only where no theme's templates are on
+# the disk, so a device that has any theme (Halo included) gets nothing
+# added. The device page needs no theme either way.
+if [ "$HEADLESS" != 1 ] && ! ls /usr/share/ucode/luci/template/themes/*/header.ut >/dev/null 2>&1; then
+	OPTIONAL="$OPTIONAL luci-theme-bootstrap"
+fi
 
 MISSING=""
 for p in $REQUIRED; do required_installed "$p" || MISSING="$MISSING $p"; done
@@ -1455,7 +1483,8 @@ else
        and DNS; or download the .$PKG_EXT files yourself and re-run with
        OPENUF_PKG_DIR=/path/to/them sh setup.sh"
 		# The release JSON names every attached file; only the packages in
-		# this device's format are fetched, and the theme only when wanted.
+		# this device's format are fetched (a release from before 2027-01-01
+		# also attaches luci-theme-halo, which is discontinued and skipped).
 		# The API serves the JSON on one line to a plain client, so it is
 		# split at the commas first (an URL carries none) -- a line-wise sed
 		# on the whole thing kept only the last file.
@@ -1480,7 +1509,6 @@ else
 			_f=$(basename "$_u")
 			case "$_f" in
 				openuf[-_][0-9]*|luci-app-openuf[-_]*) ;;
-				luci-theme-halo[-_]*) [ "$OPT_THEME" = 1 ] || continue ;;
 				*) continue ;;
 			esac
 			info "fetching $_f"
@@ -1494,25 +1522,20 @@ else
 		|| die "no openuf .$PKG_EXT package in $SRC_PKG_DIR"
 	P_APP=$(pick_pkg luci-app-openuf "$SRC_PKG_DIR") \
 		|| die "no luci-app-openuf .$PKG_EXT package in $SRC_PKG_DIR"
-	P_THEME=""
-	if [ "$OPT_THEME" = 1 ]; then
-		P_THEME=$(pick_pkg luci-theme-halo "$SRC_PKG_DIR") \
-			|| warn "this release ships no luci-theme-halo package; LuCI keeps its current theme"
-	fi
 
 	# One transaction, so luci-app-openuf's dependency on openuf resolves to
 	# the file beside it; everything else (lua, luci-base...) comes from the
 	# feeds refreshed in the packages phase. The files are unsigned, hence
 	# --allow-untrusted for apk (opkg takes a local file as it is).
-	info "$PKG_ADD $(basename "$P_OPENUF") $(basename "$P_APP")${P_THEME:+ $(basename "$P_THEME")}"
+	info "$PKG_ADD $(basename "$P_OPENUF") $(basename "$P_APP")"
 	case "$PKG" in
-		apk)  pkg_add_v --allow-untrusted "$P_OPENUF" "$P_APP" ${P_THEME:+"$P_THEME"} ;;
-		*)    pkg_add_v "$P_OPENUF" "$P_APP" ${P_THEME:+"$P_THEME"} ;;
+		apk)  pkg_add_v --allow-untrusted "$P_OPENUF" "$P_APP" ;;
+		*)    pkg_add_v "$P_OPENUF" "$P_APP" ;;
 	esac || die "the package install failed (its output is above). Nothing about the
        network has been touched yet, so this device is still a working router."
 	[ -f "$PKG_DIR/inform.lua" ] \
 		|| die "the package manager reported success but $PKG_DIR/inform.lua is missing"
-	ok "installed openuf and luci-app-openuf${P_THEME:+ and luci-theme-halo}"
+	ok "installed openuf and luci-app-openuf"
 
 	head1 "Configuring openUF"
 
@@ -1691,6 +1714,28 @@ if [ "$OPT_ROAMING" = 1 ] && [ -n "$RRB_SRC" ]; then
 	fi
 	if [ -x /etc/init.d/rrb-unifi ] && ! /etc/init.d/rrb-unifi running >/dev/null 2>&1; then
 		/etc/init.d/rrb-unifi start >/dev/null 2>&1 && info "rrb-unifi translator started (it waits for an FT WLAN on its veth)"
+	fi
+fi
+
+# airview (question 8). The installed openUF's own hook does the work, the
+# same one LuCI's button and `openuf airview --install` run: one place that
+# knows the pinned release and how to pick this device's package. A failure
+# (no package for this architecture, no download) costs only the plugin.
+if [ "$OPT_AIRVIEW" = 1 ]; then
+	head1 "Installing airview (the controller's Spectrum Analyzer)"
+	_av=""
+	for _d in "$PKG_DIR" "$INSTALL_DIR"; do
+		[ -f "$_d/hook/openuf-airview.sh" ] && { _av="$_d/hook/openuf-airview.sh"; break; }
+	done
+	if [ -z "$_av" ]; then
+		warn "the installed openUF has no hook/openuf-airview.sh (an older release); airview is skipped"
+		OPT_AIRVIEW=0
+	elif sh "$_av" --install; then
+		ok "airview installed: helper, spectrum source script and openUF plugin"
+	else
+		warn "airview was not installed (the reason is above). Later: openuf airview --install,"
+		warn "or the button in LuCI's openUF overview."
+		OPT_AIRVIEW=0
 	fi
 fi
 
@@ -1992,6 +2037,7 @@ if [ "$OPT_ROAMING" = 1 ] && [ -n "$RRB_SRC" ]; then
 	say "  UniFi roaming:          rrb-unifi-setup verify, after the controller's first push"
 	say "                          (Fast Roaming must be on for the WLAN in UniFi)"
 fi
+[ "$OPT_AIRVIEW" = 1 ] && say "  Spectrum Analyzer:      openuf airview --status"
 say ""
 if [ "$HEADLESS" = 0 ]; then
 	say "  Web: after the reboot the device's address opens openUF's page (status"
@@ -2015,7 +2061,7 @@ say ""
 if [ "$HEADLESS" = 1 ]; then
 	say "  To undo: sh install.sh uninstall  (state dir is preserved)"
 else
-	say "  To undo: $([ "$PKG" = apk ] && echo 'apk del' || echo 'opkg remove') luci-app-openuf openuf$([ -n "${P_THEME:-}" ] && echo ' luci-theme-halo')  (state dir is preserved)"
+	say "  To undo: $([ "$PKG" = apk ] && echo 'apk del' || echo 'opkg remove') luci-app-openuf openuf  (state dir is preserved)"
 fi
 
 if [ "$DO_AP_MODE" = 1 ]; then
