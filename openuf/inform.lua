@@ -1547,6 +1547,21 @@ function M.build_json(st, cfg, ufhw)
 				end
 			end
 			vap.num_sta = #stas
+			-- The width this VAP is running at, as the firmware sends it (a
+			-- U6 Pro's mca-dump: "bw": 160 on wifi1ap1). The controller's
+			-- Radios view shows the first VAP's `bw` and falls back to its
+			-- own configured width only without one, so a radio whose live
+			-- width differs from the setting was shown at the setting: AP2,
+			-- configured 40, raised to 80 by the board floor, displayed 40
+			-- (2026-12-31). Per VAP, not per radio: a mesh child's uplink
+			-- station can hold 160 while its BSS beacons 80. Nothing when
+			-- the netdev has no channel (a radio that is down).
+			if M._sysinfo.iface_width then
+				for _, ifname in ipairs(ok_if and ifnames or {}) do
+					local ok_w, w = pcall(M._sysinfo.iface_width, ifname)
+					if ok_w and w then vap.bw = w; break end
+				end
+			end
 			-- The uplink VAP's one "station" is the parent's downlink BSS. The
 			-- controller resolves it to a device by the station's `serialno`
 			-- (its own fallbacks need a vwire-<MAC> essid or a Ubiquiti OUI),
@@ -1599,7 +1614,8 @@ function M.build_json(st, cfg, ufhw)
 			local failed_is_dropped = sat.failed_is_dropped(
 				M._sysinfo.wifi_driver and M._sysinfo.wifi_driver(ok_if and ifnames[1]))
 			-- Each station's AKM from hostapd, for is_11r below.
-			local akms = {}
+			-- And the generation it associated with, for is_11* below.
+			local akms, assoc_gens = {}, {}
 			if #stas > 0 and M._sysinfo.sta_akms_cached then
 				local list = {}
 				for i, sta in ipairs(stas) do
@@ -1608,8 +1624,9 @@ function M.build_json(st, cfg, ufhw)
 							conn = tonumber(sta.connected_sec)}
 					end
 				end
-				local ok_akm, rv_akm = pcall(M._sysinfo.sta_akms_cached, list)
+				local ok_akm, rv_akm, rv_gen = pcall(M._sysinfo.sta_akms_cached, list)
 				if ok_akm and type(rv_akm) == "table" then akms = rv_akm end
+				if ok_akm and type(rv_gen) == "table" then assoc_gens = rv_gen end
 			end
 			local noise = noise_by_radio[vap.radio_name]
 			if type(noise) ~= "number" or noise >= 0 then noise = nil end
@@ -1709,6 +1726,8 @@ function M.build_json(st, cfg, ufhw)
 				local sta_state
 				if ps_ok and ps ~= nil then sta_state = ps and 0x10 or 0 end
 
+				local sta_gen = (type(sta.mac) == "string" and assoc_gens[sta.mac:lower()])
+					or sta.tx_generation
 				sta_table[#sta_table + 1] = {
 					-- On an uplink VAP the one "station" is the parent's downlink
 					-- BSS; serialno names the parent device, which is how the
@@ -1788,11 +1807,19 @@ function M.build_json(st, cfg, ufhw)
 					-- radio_proto left every live client showing "g"/"a" and
 					-- why nss (read directly, no derivation) worked
 					-- immediately: these booleans were the missing piece.
-					is_11n     = sta.tx_generation == "n",
-					is_11ac    = sta.tx_generation == "ac",
-					is_11ax    = sta.tx_generation == "ax",
-					is_11be    = sta.tx_generation == "be",
-					radio_proto = sta.tx_generation or (vap.radio == "na" and "a" or "g"),
+					--
+					-- The generation is the one the station ASSOCIATED with
+					-- (hostapd's [HT]/[VHT]/[HE]/[EHT] flags), as a capability
+					-- flag should be. It used to be the last frame's rate, and
+					-- an idle client is sent null frames at a legacy rate: an
+					-- 802.11n ESP32 on AP1 showed as "WiFi 3" and a WiFi 5
+					-- server as "WiFi 2" while quiet (2026-12-31). The rate
+					-- still decides when hostapd gave no answer.
+					is_11n     = sta_gen == "n",
+					is_11ac    = sta_gen == "ac",
+					is_11ax    = sta_gen == "ax",
+					is_11be    = sta_gen == "be",
+					radio_proto = sta_gen or (vap.radio == "na" and "a" or "g"),
 					nss         = sta.tx_nss or 1,
 					tx_retries       = sta.tx_retries,
 					tx_combined_retries = sta.tx_retries,
