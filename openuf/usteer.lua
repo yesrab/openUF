@@ -142,6 +142,42 @@ function M.set_enabled(enabled, cfg, roam_assist)
 	return true
 end
 
+-- Bring a daemon openUF is already running up to this version's settings,
+-- at startup. set_enabled runs on a WiFi push only, so after an update of
+-- openUF the values an older version wrote (or left to the daemon) stayed
+-- until the controller next changed something.
+--
+-- Whether Band Steering is on is not known here -- that is in the push --
+-- so it is read back from what the last push left: interval "0" is off and
+-- stays off; anything else, or nothing (how 0.5.0 and earlier wrote "on"),
+-- is on. A daemon openUF does not run is not touched.
+-- Returns true when something was written.
+function M.refresh()
+	local cursor = get_uci().cursor()
+	if cursor:get("usteer", "local", "openuf_active") ~= "1" then return false end
+	local want = {
+		band_steering_interval =
+			(cursor:get("usteer", "local", "band_steering_interval") == "0")
+			and "0" or M.STEER_INTERVAL_MS,
+		aggressiveness = M.AGGRESSIVENESS,
+	}
+	local same = true
+	for _, opt in ipairs(M.OWNED_OPTIONS) do
+		if cursor:get("usteer", "local", opt) ~= want[opt] then same = false end
+	end
+	if same then return false end
+	for _, opt in ipairs(M.OWNED_OPTIONS) do
+		if want[opt] ~= nil then
+			cursor:set("usteer", "local", opt, want[opt])
+		elseif cursor:get("usteer", "local", opt) ~= nil then
+			cursor:delete("usteer", "local", opt)
+		end
+	end
+	cursor:commit("usteer")
+	M._run_cmd("/etc/init.d/usteer restart 2>/dev/null")
+	return true
+end
+
 -- ─── Keep usteer's AP-to-AP sync off the air ────────────────────────────────
 --
 -- usteerd tells the other APs what it sees by broadcasting its whole station

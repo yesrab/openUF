@@ -7919,14 +7919,50 @@ function M._clock_trusted()
 	M._clock_ok = M._read_file(M.CLOCK_OK_FILE) ~= nil
 	return M._clock_ok
 end
+--
+-- A clock that keeps disagreeing gets its NTP client restarted, a bounded
+-- number of times. On a converted AP the client never sets the clock by
+-- itself: sysntpd runs ntpd in a jail whose /etc/resolv.conf is the file as
+-- it was when the jail was made, and at boot that is before DHCP has named a
+-- DNS server. netifd then replaces resolv.conf.auto (a rename), the jail keeps
+-- the empty one, and ntpd can never look its servers up. (With dnsmasq
+-- running the file says 127.0.0.1 from the start; the conversion turns
+-- dnsmasq off.) Live 2026-12-31: AP2 ten hours up and six days behind, AP1
+-- forty hours up and one day behind, both with ntpd running and its servers
+-- answering a query made outside the jail. Six days was enough for GitHub's
+-- certificate to be "not yet valid", so the Updates button could not even
+-- look; a WLAN Schedule waits for this clock too. A restart makes a new jail
+-- with the resolver of now, and AP2's clock was right twelve seconds later.
+--
+-- Counted in controller answers, not seconds: the clock is the thing in
+-- doubt. The controller's time only says "ask NTP again" -- it is never
+-- written to the clock.
+M.CLOCK_KICK_AFTER = 6      -- disagreeing answers before the first restart
+M.CLOCK_KICK_EVERY = 180    -- and between restarts (half an hour at 10 s)
+M.CLOCK_KICK_MAX = 3        -- per run of the daemon
+M.CLOCK_KICK_CMD = "/etc/init.d/sysntpd enabled 2>/dev/null && "
+	.. "/etc/init.d/sysntpd restart >/dev/null 2>&1"
+M._clock_bad, M._clock_kicks = 0, 0
 function M._note_server_time(resp)
 	if M._clock_ok or type(resp) ~= "table" then return end
 	local ms = tonumber(resp.server_time_in_utc)
 	if not ms then return end
-	if math.abs(M._time() - ms / 1000) <= M.CLOCK_MAX_SKEW then
+	local skew = math.abs(M._time() - ms / 1000)
+	if skew <= M.CLOCK_MAX_SKEW then
 		M._clock_ok = true
+		M._clock_bad = 0
 		M._touch(M.CLOCK_OK_FILE)
+		return
 	end
+	M._clock_bad = M._clock_bad + 1
+	if M._clock_kicks >= M.CLOCK_KICK_MAX then return end
+	local due = M.CLOCK_KICK_AFTER + M._clock_kicks * M.CLOCK_KICK_EVERY
+	if M._clock_bad < due then return end
+	M._clock_kicks = M._clock_kicks + 1
+	io.stderr:write(("inform: the clock is %.0f s from the controller's after %d answers; "
+		.. "restarting the NTP client (%d of %d)\n")
+		:format(skew, M._clock_bad, M._clock_kicks, M.CLOCK_KICK_MAX))
+	M._sysinfo._run_cmd(M.CLOCK_KICK_CMD)
 end
 M._touch = function(path)
 	local f = io.open(path, "w")
@@ -8970,6 +9006,17 @@ function M.run(cfg, ufhw)
 		end
 	end
 	M._warn_debug_overrides(cfg)
+	-- The steering daemon's settings are otherwise written only on a WiFi
+	-- push, and an update of openUF brings no push: AP2 went from 0.5.0 to
+	-- 0.5.1 on 2026-12-31 and kept steering every 30 s, the daemon's
+	-- default, under a version whose whole point was 120.
+	if M._usteer and M._usteer.refresh then
+		local ok_us, err_us = pcall(M._usteer.refresh)
+		if not ok_us then
+			io.stderr:write("inform: could not refresh the steering settings: "
+				.. tostring(err_us) .. "\n")
+		end
+	end
 	-- A push still waiting for its verdict when the daemon stopped (a
 	-- restart, or the power cycle of someone whose WiFi went away): the
 	-- window starts again from now, and only an inform answered in THIS run

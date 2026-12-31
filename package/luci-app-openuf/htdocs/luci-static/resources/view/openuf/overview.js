@@ -382,7 +382,24 @@ function roamingBlock() {
 	const out = E('div', {}, E('em', { 'class': 'spinning' }, _('looking')));
 	const yes = function(text) { return E('span', { 'class': 'label success' }, text); };
 	const no = function(text) { return E('span', { 'class': 'label' }, text); };
-	roamingCall([ '--status' ]).then(function(st) {
+	// One refusal is not an answer. On AP2 (2026-12-31, 0.5.0 and 0.5.1)
+	// cgi-exec refused this very call with a 403 "Exec permission denied"
+	// one time in eight, and most times it was made while the page loaded,
+	// then ran it for the same session a moment later. So this section told
+	// a device with rrb-unifi installed and running to "update openUF
+	// first". The cause was not pinned down; the likely one is that cgi-io
+	// asks rpcd whether the session may run the command while rpcd is busy
+	// with this page's own status call. A refused command has not run:
+	// asking again is safe.
+	const read = function(left) {
+		return roamingCall([ '--status' ]).catch(function(e) {
+			if (left <= 0)
+				throw e;
+			return new Promise(function(done) { window.setTimeout(done, 1500); })
+				.then(function() { return read(left - 1); });
+		});
+	};
+	read(4).then(function(st) {
 		if (!st || typeof st != 'object') {
 			// An openuf package older than this page: no `openuf roaming`.
 			dom.content(out, E('p', {}, _('This openUF version cannot install rrb-unifi from here. Update openUF first, or see the rrb-unifi project page.')));
@@ -409,7 +426,9 @@ function roamingBlock() {
 			parts.push(E('div', {}, roamingButton(st)));
 		dom.content(out, parts);
 	}).catch(function() {
-		dom.content(out, E('p', {}, _('This openUF version cannot install rrb-unifi from here. Update openUF first, or see the rrb-unifi project page.')));
+		// Refused five times over six seconds: not known, which is not the
+		// same as "this version cannot".
+		dom.content(out, E('p', {}, _('The state of rrb-unifi could not be read from the device. Reload the page to try again.')));
 	});
 	return out;
 }

@@ -18,6 +18,12 @@ WLAN or a radio (`usteer`, `roamassist`, `shaper`, `minrssi`, `loadbalance`, `wl
   of 120. A 2.4 GHz-only client on AP1 was thrown off 40 times in 39 hours (2026-12-29/30).
   `usteer.lua` writes `aggressiveness 1` and `band_steering_interval 120000` whenever it runs
   the daemon; a new usteer release is a reason to diff `main.c`'s defaults.
+- **usteer's settings are written on a WiFi push, and an update brings no push.** AP2 went
+  0.5.0 -> 0.5.1 on 2026-12-31 and kept the daemon's 30 s interval. `usteer.refresh()` runs
+  at daemon start: where `openuf_active` is 1 it rewrites the owned options to this
+  version's values (interval `0` stays `0`: Band Steering off is read back, the push is not
+  there to ask) and restarts usteer only when something changed. A new owned option, or a
+  changed constant, reaches the field through it.
 - **Roaming Assistant and Band Steering share usteer but not its decision.** `usteer.lua`
   writes `band_steering_interval` (0 = off; the daemon default steers) and never the inert
   `band_steering_threshold`; `roamassist.lua` reads usteer's cross-AP table and sends its own

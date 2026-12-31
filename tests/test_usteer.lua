@@ -225,6 +225,49 @@ return {
 		end
 	},
 	{
+		name = "usteer: refresh brings a running daemon to this version's settings, once",
+		fn = function()
+			with_usteer(function(db, cmds, commits)
+				-- Never configured by openUF: not touched.
+				assert_false(usteer.refresh(), "nothing to refresh")
+				assert_nil(db.usteer, "no section made")
+				-- As 0.5.0 left Band Steering on: openuf_active, no options.
+				db.usteer = {["local"] = {[".name"] = "local", network = "lan", openuf_active = "1"}}
+				assert_true(usteer.refresh(), "written")
+				local s = db.usteer["local"]
+				assert_eq(s.band_steering_interval, usteer.STEER_INTERVAL_MS, "the validated interval")
+				assert_eq(s.aggressiveness, usteer.AGGRESSIVENESS, "requests only")
+				assert_eq(commits.usteer, 1, "committed")
+				assert_true(cmds_contain(cmds, "usteer restart"), "daemon restarted")
+				-- Second start: nothing to do, the daemon keeps its station table.
+				local n = #cmds
+				assert_false(usteer.refresh(), "already current")
+				assert_eq(#cmds, n, "no second restart")
+				assert_eq(commits.usteer, 1, "no second commit")
+			end)
+		end
+	},
+	{
+		name = "usteer: refresh keeps Band Steering off where the last push left it off",
+		fn = function()
+			with_usteer(function(db, cmds)
+				-- Running for Roaming Assistant only, written by an older version.
+				db.usteer = {["local"] = {[".name"] = "local", network = "lan",
+					openuf_active = "1", band_steering_interval = "0"}}
+				assert_true(usteer.refresh(), "aggressiveness was missing")
+				assert_eq(db.usteer["local"].band_steering_interval, "0", "still off")
+				assert_eq(db.usteer["local"].aggressiveness, usteer.AGGRESSIVENESS, "requests only")
+				-- A daemon openUF stopped is left alone.
+				db.usteer["local"].openuf_active = "0"
+				db.usteer["local"].aggressiveness = nil
+				local n = #cmds
+				assert_false(usteer.refresh(), "stopped: not touched")
+				assert_nil(db.usteer["local"].aggressiveness, "nothing written")
+				assert_eq(#cmds, n, "no command")
+			end)
+		end
+	},
+	{
 		name = "usteer: filter_wanted follows openuf_active",
 		fn = function()
 			with_usteer(function(db)

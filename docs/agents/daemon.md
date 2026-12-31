@@ -227,3 +227,13 @@ Wireless provisioning is in [wireless.md](wireless.md); VLANs and the switch in
   logged and left out. `inform._guest_wlans` returns the guest ids as a second value.
 - **No inform is withheld for want of an address.** Upstream stopped informing without one
   (d03d04a); the user kept this tree's behaviour on 2026-12-22 (last known address).
+- **A converted AP's NTP client never sets the clock by itself, so the daemon restarts it.**
+  sysntpd jails ntpd with `/etc/resolv.conf` as it was when the jail was made; at boot that
+  is before DHCP names a DNS server, netifd then replaces `resolv.conf.auto` by rename, and
+  the jail keeps the empty file (dnsmasq, which the conversion turns off, would have made it
+  `127.0.0.1` from the start). 2026-12-31: AP2 six days behind after ten hours up, AP1 one
+  day behind, ntpd running on both; AP2's Updates check failed on GitHub's certificate.
+  `_note_server_time` counts controller answers whose `server_time_in_utc` is more than 60 s
+  off and runs `sysntpd restart` after 6, then every 180, three times at most per run, and
+  only where sysntpd is enabled. The controller's time is never written to the clock. Check
+  a device with `cat /proc/$(pidof ntpd | cut -d" " -f1)/root/etc/resolv.conf`.
