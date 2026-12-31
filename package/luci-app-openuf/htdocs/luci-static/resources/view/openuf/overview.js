@@ -19,6 +19,33 @@ const callRevert = rpc.declare({
 // Ages against the device's own clock (the probe sends `now`), never the
 // browser's: a board whose clock is days off would make every contact look
 // ancient.
+// Every `openuf` command this page runs goes through here, because cgi-exec
+// refuses a command it is allowed to run. cgi-io asks rpcd whether the
+// session may (ubus `session access`) and waits 500 ms for the answer
+// (cgi-io main.c, session_access); rpcd answers one request at a time, and
+// this page's own getStatus keeps it busy for 0.89 s (AP2, 2026-12-31: the
+// same question took 0.89 s when asked during a getStatus, 0.00 s
+// otherwise). No answer counts as no: 403 "Exec permission denied", or
+// "Access to command denied by ACL" when it is the second question that
+// times out. The page asks getStatus every ten seconds and at load, so about
+// one command in ten was refused and nearly every one made at load -- which
+// told a device with rrb-unifi running to "update openUF first", and would
+// have failed a press of "Update" just the same.
+//
+// A refused command has not run, so asking again is safe for every command,
+// the ones that start something included. Only a refusal is retried: any
+// other failure may have come after the command began.
+function openufExec(args, type, left) {
+	if (left == null)
+		left = 4;
+	return fs.exec_direct('/usr/bin/openuf', args, type || 'json', false, true).catch(function(e) {
+		if (left <= 0 || !e || e.name != 'PermissionError')
+			throw e;
+		return new Promise(function(done) { window.setTimeout(done, 1200); })
+			.then(function() { return openufExec(args, type, left - 1); });
+	});
+}
+
 function age(now, ts) {
 	if (!ts)
 		return _('never');
@@ -139,7 +166,7 @@ function installButton(w, missing, th) {
 						args.push('--wpad', chosen.replace(/^(wpad|hostapd)-/, ''));
 					ui.showModal(_('Installing'), [ E('p', { 'class': 'spinning' }, _('Downloading and installing. This takes a minute or two; the page reloads when it is done.')) ]);
 					const close = E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': function() { window.location.reload(); } }, _('Close')));
-					return fs.exec_direct('/usr/bin/openuf', args, 'text', false, true).then(function(out) {
+					return openufExec(args, 'text').then(function(out) {
 						ui.showModal(label, [ E('pre', {}, out || _('(no output)')), close ]);
 					}).catch(function(e) {
 						ui.showModal(label, [ E('pre', {}, String(e.message || e)), close ]);
@@ -224,7 +251,7 @@ function softwareBlock(s) {
 // this page talks through, and `--status` is polled until it has finished.
 // Rendered once, outside the polled block (see render()).
 function otaCall(args, type) {
-	return fs.exec_direct('/usr/bin/openuf', [ 'ota' ].concat(args), type || 'json', false, true);
+	return openufExec([ 'ota' ].concat(args), type);
 }
 
 function otaProgress(target) {
@@ -307,7 +334,7 @@ function otaButton(info) {
 // reloads the network for a veth pair and restarts openUF -- and `--status`
 // is polled until it has finished. Rendered once, like the Updates section.
 function roamingCall(args) {
-	return fs.exec_direct('/usr/bin/openuf', [ 'roaming' ].concat(args), 'json', false, true);
+	return openufExec([ 'roaming' ].concat(args));
 }
 
 function roamingProgress() {
@@ -409,7 +436,9 @@ function roamingBlock() {
 			parts.push(E('div', {}, roamingButton(st)));
 		dom.content(out, parts);
 	}).catch(function() {
-		dom.content(out, E('p', {}, _('This openUF version cannot install rrb-unifi from here. Update openUF first, or see the rrb-unifi project page.')));
+		// Refused five times over (see openufExec), or not reachable: not
+		// known, which is not the same as "this version cannot".
+		dom.content(out, E('p', {}, _('The state of rrb-unifi could not be read from the device. Reload the page to try again.')));
 	});
 	return out;
 }

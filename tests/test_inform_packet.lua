@@ -8456,6 +8456,45 @@ return {
 		end
 	},
 	{
+		name = "inform packet: a clock that keeps disagreeing restarts the NTP client, a bounded number of times",
+		fn = function()
+			local orig = {time = inform._time, read = inform._read_file, touch = inform._touch,
+				run = inform._sysinfo._run_cmd}
+			local files, cmds = {}, {}
+			inform._read_file = function(p) return files[p] end
+			inform._touch = function(p) files[p] = "" end
+			inform._sysinfo._run_cmd = function(c) cmds[#cmds + 1] = c; return true end
+			-- AP2, 2026-12-31: 544227 s behind the controller.
+			inform._time = function() return 1798000000 - 544227 end
+			inform._clock_ok, inform._clock_bad, inform._clock_kicks = false, 0, 0
+			local wrong = {server_time_in_utc = "1798000000000"}
+			local ok, err = pcall(function()
+				for _ = 1, inform.CLOCK_KICK_AFTER - 1 do inform._note_server_time(wrong) end
+				assert_eq(#cmds, 0, "not on the first disagreements: NTP may be about to set it")
+				inform._note_server_time(wrong)
+				assert_eq(#cmds, 1, "restarted")
+				assert_eq(cmds[1], inform.CLOCK_KICK_CMD, "the sysntpd restart, only where it is enabled")
+				assert_true(cmds[1]:find("sysntpd enabled", 1, true) ~= nil, "a disabled client is not started")
+				assert_false(inform._clock_trusted(), "the controller's time is not taken as the clock")
+				-- Still wrong: again after CLOCK_KICK_EVERY answers, then never more than MAX.
+				for _ = 1, inform.CLOCK_KICK_EVERY * (inform.CLOCK_KICK_MAX + 2) do
+					inform._note_server_time(wrong)
+				end
+				assert_eq(#cmds, inform.CLOCK_KICK_MAX, "bounded")
+				-- The clock comes right: trusted, and nothing more is run.
+				inform._time = function() return 1798000003 end
+				inform._note_server_time(wrong)
+				assert_true(inform._clock_trusted(), "agrees now")
+				inform._note_server_time(wrong)
+				assert_eq(#cmds, inform.CLOCK_KICK_MAX, "no restart once trusted")
+			end)
+			inform._time, inform._read_file, inform._touch = orig.time, orig.read, orig.touch
+			inform._sysinfo._run_cmd = orig.run
+			inform._clock_ok, inform._clock_bad, inform._clock_kicks = false, 0, 0
+			if not ok then error(err, 0) end
+		end
+	},
+	{
 		name = "inform packet: handle_response notes the controller's clock",
 		fn = function()
 			local orig = inform._note_server_time
