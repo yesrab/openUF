@@ -142,6 +142,42 @@ return {
 		end
 	},
 	{
+		-- The download itself, with a stub uclient-fetch: the release's JSON
+		-- names each file's API address, and the package and its checksum
+		-- must come from there, because github.com is the host OpenWrt's
+		-- client often cannot reach (here it always "times out").
+		name = "airview hook: the package and its checksum are fetched through the API addresses in the release",
+		fn = function()
+			local root, run = device()
+			local name = "openuf-airview-" .. read(SCRIPT):match("\nAIRVIEW_TAG=v([%d.]+)\n") .. "-25.12-aarch64_cortex-a53.apk"
+			local sum = sh("openssl dgst -sha256 " .. root .. "/pkg.apk"):match("(%x+)%s*$")
+			write(root .. "/release.json", cjson.encode({assets = {
+				{name = name, url = "https://api.test/assets/1"},
+				{name = name .. ".sha256", url = "https://api.test/assets/2"},
+			}}))
+			write(root .. "/sum", sum .. "\n")
+			write(root .. "/bin/uclient-fetch", "#!/bin/sh\n"
+				.. "for a in \"$@\"; do case \"$a\" in http*) url=$a ;; esac; prev2=$prev; prev=$a; done\n"
+				.. "out=; while [ $# -gt 0 ]; do [ \"$1\" = -O ] && out=$2; shift; done\n"
+				.. "echo \"$url\" >> " .. root .. "/fetch.log\n"
+				.. "case \"$url\" in\n"
+				.. "  *releases/tags/*) cp " .. root .. "/release.json \"$out\" ;;\n"
+				.. "  https://api.test/assets/1) cp " .. root .. "/pkg.apk \"$out\" ;;\n"
+				.. "  https://api.test/assets/2) cp " .. root .. "/sum \"$out\" ;;\n"
+				.. "  *) exit 4 ;;\n"
+				.. "esac\n")
+			sh("chmod +x " .. root .. "/bin/uclient-fetch")
+			local out = run("--install", true)
+			local st = cjson.decode(run("--status", true))
+			local fetched = read(root .. "/fetch.log") or ""
+			sh("rm -rf " .. root)
+			assert_contains(out, "checksum ok", "the checksum was compared")
+			assert_eq(st.installed, true, "installed from the download")
+			assert_contains(fetched, "https://api.test/assets/1", "the package came from its API address")
+			assert_nil(fetched:find("https://github.com/", 1, true), "github.com was never needed")
+		end
+	},
+	{
 		name = "airview hook: a snapshot build has no package and is told so without a download",
 		fn = function()
 			local root, run = device()

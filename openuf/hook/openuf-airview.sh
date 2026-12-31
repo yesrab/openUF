@@ -93,15 +93,19 @@ fetch() {
 # GitHub"); the plain download link is the second try. Lua and cjson are
 # openUF's own dependencies.
 asset_api_url() {   # release.json name
-	lua -e '
+	# Through the environment: `lua -e CODE file` would run the file as a
+	# script, which is how this returned nothing for the first real release
+	# and left only the github.com route (the test VM, 2027-01-01).
+	AIRVIEW_JSON="$1" AIRVIEW_NAME="$2" lua -e '
 		local ok, cjson = pcall(require, "cjson")
 		if not ok then return end
-		local f = io.open(arg[1], "r"); if not f then return end
+		local f = io.open(os.getenv("AIRVIEW_JSON"), "r"); if not f then return end
 		local okd, rel = pcall(cjson.decode, f:read("*a")); f:close()
 		if not okd or type(rel) ~= "table" or type(rel.assets) ~= "table" then return end
+		local want = os.getenv("AIRVIEW_NAME")
 		for _, a in ipairs(rel.assets) do
-			if type(a) == "table" and a.name == arg[2] and type(a.url) == "string" then io.write(a.url) return end
-		end' "$1" "$2" 2>/dev/null
+			if type(a) == "table" and a.name == want and type(a.url) == "string" then io.write(a.url) return end
+		end' 2>/dev/null
 }
 
 fetch_asset() {   # release.json name dest
