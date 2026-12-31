@@ -2,10 +2,10 @@
 # Print the run-time dependencies a built package declares, one sorted line of
 # bare names, and optionally check that a set of names is among them.
 #
-# The release workflow builds with tools/sdk-runtime-deps.sh, which moves
-# DEPENDS to EXTRA_DEPENDS so the SDK stops compiling them. What the package
-# manager is told must come out the same, and this is the check: a package
-# that lost a dependency installs fine and then fails on the device.
+# The release workflow builds openuf in an SDK with no feeds, so that it does
+# not compile the package's run-time dependencies (release.yml says why). What
+# the package manager is told must come out the same, and this is the check: a
+# package that lost a dependency installs fine and then fails on the device.
 #
 #   .ipk  a gzipped tar holding control.tar.gz, whose ./control has "Depends:"
 #   .apk  apk v3 (an ADB container); `apk adbdump` prints it as YAML. The

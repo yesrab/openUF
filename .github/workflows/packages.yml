@@ -2,7 +2,7 @@
 # as the Release workflow does, without tagging or publishing anything.
 #
 # The Release workflow is the only other place the SDK runs, and a mistake in
-# a package Makefile, in tools/sdk-runtime-deps.sh or in the build steps used
+# a package Makefile or in the build steps used
 # to surface there -- after the tag and the release existed. This runs the
 # same steps against the newest release's source archive (the package
 # Makefile downloads its source from a release, so one has to exist) when a
@@ -16,7 +16,7 @@ on:
   pull_request:
     paths:
       - "package/**"
-      - "tools/sdk-runtime-deps.sh"
+      - "tools/makefile-depends.sh"
       - "tools/pkg-depends.sh"
       - ".github/workflows/packages.yml"
       - ".github/workflows/release.yml"
@@ -27,16 +27,17 @@ concurrency:
   cancel-in-progress: true
 jobs:
   packages:
-    name: Build ${{ matrix.format }} with the ${{ matrix.sdk }} SDK
+    name: Build ${{ matrix.part }} ${{ matrix.format }} with the ${{ matrix.sdk }} SDK
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - sdk: x86_64-24.10-SNAPSHOT
-            format: ipk
-          - sdk: x86_64-25.12-SNAPSHOT
-            format: apk
+          # As release.yml, which says why there are two jobs per SDK.
+          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
     steps:
       - uses: actions/checkout@v4
       - name: Point the Makefiles at the newest release's archive
@@ -53,26 +54,28 @@ jobs:
           sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$SHA256/" package/openuf/Makefile
           sed -i "s|/releases/download/[^/]*/|/releases/download/$TAG/|" package/openuf/Makefile
           grep -E '^PKG_(VERSION|HASH|SOURCE_URL):=' package/openuf/Makefile
-      - name: Declare the run-time dependencies without having the SDK compile them
-        # No pipe into tee: the step's shell has no pipefail, and a failed
-        # rewrite must stop the run.
+      - name: Give the SDK a feed holding only this job's packages
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          sh tools/sdk-runtime-deps.sh package > sdk-deps.txt
-          cat sdk-deps.txt
+          mkdir sdkfeed
+          for p in $PACKAGES; do cp -a "package/$p" sdkfeed/; done
+          ls -l sdkfeed
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.sdk }}
           FEEDNAME: openuf
-          FEED_DIR: ${{ github.workspace }}/package
-          PACKAGES: openuf luci-app-openuf luci-theme-halo
+          FEED_DIR: ${{ github.workspace }}/sdkfeed
+          PACKAGES: ${{ matrix.packages }}
+          NO_DEFAULT_FEEDS: ${{ matrix.no_default_feeds }}
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
       - name: Keep the per-package build logs when the SDK fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: sdk-logs-${{ matrix.format }}
+          name: sdk-logs-${{ matrix.format }}-${{ matrix.part }}
           path: logs/
           if-no-files-found: ignore
       - name: Collect the packages
@@ -80,16 +83,21 @@ jobs:
           mkdir -p out
           find bin -type f \( -name 'openuf*.ipk' -o -name 'openuf*.apk' -o -name 'luci-app-openuf*.ipk' -o -name 'luci-app-openuf*.apk' -o -name 'luci-theme-halo*.ipk' -o -name 'luci-theme-halo*.apk' \) -exec cp -v {} out/ \;
           ls -l out
-          [ "$(ls out | wc -l)" -eq 3 ] || { echo "expected three packages" >&2; exit 1; }
+          [ "$(ls out | wc -l)" -eq "$(echo ${{ matrix.packages }} | wc -w)" ] || { echo "expected: ${{ matrix.packages }}" >&2; exit 1; }
       - name: Check the packages declare their dependencies
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          while IFS= read -r line; do
-            pkg=${line%%/Makefile:*}; pkg=${pkg##*/}
-            want=$(printf '%s' "${line#*: }" | tr -d ',')
+          sh tools/makefile-depends.sh package > deps.txt
+          n=0
+          while read -r pkg want; do
+            case " $PACKAGES " in *" $pkg "*) ;; *) continue ;; esac
             f=$(ls out/"$pkg"[_-][0-9]*)
             sh tools/pkg-depends.sh "$f" $want
-          done < sdk-deps.txt
+            n=$((n + 1))
+          done < deps.txt
+          [ "$n" -eq "$(echo $PACKAGES | wc -w)" ] || { echo "checked $n of: $PACKAGES" >&2; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
-          name: openuf-${{ matrix.format }}
+          name: openuf-${{ matrix.format }}-${{ matrix.part }}
           path: out/*

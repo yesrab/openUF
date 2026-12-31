@@ -132,7 +132,7 @@ jobs:
       - name: Shell syntax, both shells
         run: |
           for f in setup.sh install.sh update.sh tools/deploy.sh tools/dist.sh \
-              tools/release-archive.sh tools/sdk-runtime-deps.sh tools/pkg-depends.sh \
+              tools/release-archive.sh tools/makefile-depends.sh tools/pkg-depends.sh \
               openuf/etc/init.d/openuf openuf/hook/*.sh \
               package/openuf/test.sh; do
             bash -n "$f" && dash -n "$f"
@@ -161,7 +161,7 @@ jobs:
             openuf-"$VERSION".tar.gz openuf-"$VERSION".tar.gz.sha256
 
   packages:
-    name: Build ${{ matrix.format }} with the ${{ matrix.sdk }} SDK
+    name: Build ${{ matrix.part }} ${{ matrix.format }} with the ${{ matrix.sdk }} SDK
     needs: [version, verify]
     runs-on: ubuntu-latest
     env:
@@ -174,10 +174,32 @@ jobs:
         include:
           # Branch snapshot SDK images track each release branch; pin to a
           # point release (e.g. x86_64-24.10.4) once one is known good.
-          - sdk: x86_64-24.10-SNAPSHOT
-            format: ipk
-          - sdk: x86_64-25.12-SNAPSHOT
-            format: apk
+          # Two jobs per SDK, because of what `make package/<name>/compile`
+          # does first: it compiles everything the package names in DEPENDS,
+          # in case the package links against it. These link nothing --
+          # PKGARCH:=all, scripts and web files -- yet built together against
+          # the SDK's default feeds, the 2026-12-22 release spent 18 (24.10)
+          # and 32 (25.12) minutes compiling hostapd in every variant (for
+          # hostapd-utils; 14 minutes alone), iproute2, libbpf, OpenSSL,
+          # nftables, lldpd and the rest.
+          #   daemon: openuf alone, with no feeds at all. A dependency no
+          #           feed provides is a warning ("has a dependency on 'lua',
+          #           which does not exist") and nothing is compiled.
+          #   luci:   the two LuCI packages with the default feeds, which
+          #           they need for luci.mk and luci-base. openuf is not in
+          #           their feed, so its dependencies stay out of this job
+          #           too; luci-base and what it links are still compiled.
+          # The package's own dependency list is written from its Makefile
+          # either way, and "Check the packages declare their dependencies"
+          # below proves it before anything is published.
+          # (Moving the names to EXTRA_DEPENDS, the build system's own field
+          # for "do not build this", does not work: 25.12 refuses an
+          # unversioned one, and a versioned one is not met by a package that
+          # only PROVIDES the name, as nftables is.)
+          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-24.10-SNAPSHOT, format: ipk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
+          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: daemon, packages: openuf, no_default_feeds: "true" }
+          - { sdk: x86_64-25.12-SNAPSHOT, format: apk, part: luci, packages: luci-app-openuf luci-theme-halo, no_default_feeds: "" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -189,29 +211,21 @@ jobs:
           # The committed URL says v<version>; a tag made by hand may lack the v.
           sed -i "s|/releases/download/[^/]*/|/releases/download/$TAG/|" package/openuf/Makefile
           grep -E '^PKG_(VERSION|HASH|SOURCE_URL):=' package/openuf/Makefile
-      # Without this the SDK compiles every run-time dependency from source
-      # before packaging three sets of scripts: 18 and 32 minutes on
-      # 2026-12-22, fourteen of them hostapd. See the script for why moving
-      # DEPENDS to EXTRA_DEPENDS is safe, and the check after the build.
-      - name: Declare the run-time dependencies without having the SDK compile them
-        # No pipe into tee: the step's shell has no pipefail, and a failed
-        # rewrite must stop the run. A rebuild of a tag from before this
-        # script existed has no such file and builds the slow way.
+      - name: Give the SDK a feed holding only this job's packages
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          if [ -f tools/sdk-runtime-deps.sh ]; then
-            sh tools/sdk-runtime-deps.sh package > sdk-deps.txt
-          else
-            echo "this tree predates tools/sdk-runtime-deps.sh: the SDK will compile the dependencies"
-            : > sdk-deps.txt
-          fi
-          cat sdk-deps.txt
+          mkdir sdkfeed
+          for p in $PACKAGES; do cp -a "package/$p" sdkfeed/; done
+          ls -l sdkfeed
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.sdk }}
           FEEDNAME: openuf
-          FEED_DIR: ${{ github.workspace }}/package
-          PACKAGES: openuf luci-app-openuf luci-theme-halo
+          FEED_DIR: ${{ github.workspace }}/sdkfeed
+          PACKAGES: ${{ matrix.packages }}
+          NO_DEFAULT_FEEDS: ${{ matrix.no_default_feeds }}
           NO_REFRESH_CHECK: true
           # The action's init-script check runs `git diff` inside the mounted
           # feed directory, which is not a git repository in the container
@@ -219,8 +233,8 @@ jobs:
           # and there is no files/*.init here anyway: the init script ships
           # inside the source archive and is syntax-checked in `verify`.
           NO_SHFMT_CHECK: true
-          # Not V=s: the SDK still compiles the host tools luci.mk needs
-          # (lua, luci-base's jsmin and po2lmo) on four cores, and verbose
+          # Not V=s: the luci job still compiles luci-base and what it links
+          # (ucode, rpcd, uhttpd, libubox...) on four cores, and verbose
           # output from all of them interleaved is unreadable in the Actions
           # viewer. BUILD_LOG (the action's default) keeps a log per package
           # under logs/, uploaded below when something fails.
@@ -228,7 +242,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: sdk-logs-${{ matrix.format }}
+          name: sdk-logs-${{ matrix.format }}-${{ matrix.part }}
           path: logs/
           if-no-files-found: ignore
       - name: Collect the packages
@@ -236,19 +250,27 @@ jobs:
           mkdir -p out
           find bin -type f \( -name 'openuf*.ipk' -o -name 'openuf*.apk' -o -name 'luci-app-openuf*.ipk' -o -name 'luci-app-openuf*.apk' -o -name 'luci-theme-halo*.ipk' -o -name 'luci-theme-halo*.apk' \) -exec cp -v {} out/ \;
           ls -l out
+          [ "$(ls out | wc -l)" -eq "$(echo ${{ matrix.packages }} | wc -w)" ] || { echo "expected: ${{ matrix.packages }}" >&2; exit 1; }
       # Before anything is published: each package must still tell the package
       # manager about every dependency its Makefile names.
       - name: Check the packages declare their dependencies
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          while IFS= read -r line; do
-            pkg=${line%%/Makefile:*}; pkg=${pkg##*/}
-            want=$(printf '%s' "${line#*: }" | tr -d ',')
+          # A tag from before this check existed is rebuilt without it.
+          [ -f tools/makefile-depends.sh ] || exit 0
+          sh tools/makefile-depends.sh package > deps.txt
+          n=0
+          while read -r pkg want; do
+            case " $PACKAGES " in *" $pkg "*) ;; *) continue ;; esac
             f=$(ls out/"$pkg"[_-][0-9]*)
             sh tools/pkg-depends.sh "$f" $want
-          done < sdk-deps.txt
+            n=$((n + 1))
+          done < deps.txt
+          [ "$n" -eq "$(echo $PACKAGES | wc -w)" ] || { echo "checked $n of: $PACKAGES" >&2; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
-          name: openuf-${{ matrix.format }}
+          name: openuf-${{ matrix.format }}-${{ matrix.part }}
           path: out/*
       - name: Attach the packages to the release
         env:

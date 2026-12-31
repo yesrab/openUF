@@ -271,15 +271,21 @@ script is syntax-checked in `verify`).
    are `PKGARCH:=all`, so one architecture per format is enough. The luci app's Makefile
    includes `luci.mk` from the SDK's luci feed; the same file is included as `../../luci.mk`
    when it lives inside `openwrt/luci`.
-   Before the SDK runs, `tools/sdk-runtime-deps.sh` moves each package's `DEPENDS` to
-   `EXTRA_DEPENDS` in the workflow's checkout (never in the tree). `make package/x/compile`
-   builds everything in `DEPENDS` first in case it is linked against; these packages link
-   nothing, and the SDK spent 18 and 32 minutes of the 2026-12-22 release compiling hostapd
-   (14 of them), iproute2, libbpf, OpenSSL and luci-base. `EXTRA_DEPENDS` reaches the
-   package's dependency list unchanged and is not compiled. `tools/pkg-depends.sh` then reads
-   each built package and fails the run if a dependency named in a Makefile is missing.
+   Each SDK builds in two jobs. `make package/x/compile` builds everything in `DEPENDS` first
+   in case it is linked against; these packages link nothing, and built together against the
+   default feeds the SDK spent 18 and 32 minutes of the 2026-12-22 release compiling hostapd
+   (14 of them), iproute2, libbpf, OpenSSL and the rest. So `openuf` is built alone with no
+   feeds (`NO_DEFAULT_FEEDS`): a dependency no feed provides is only a warning and nothing is
+   compiled. The two LuCI packages are built with the default feeds, which they need for
+   `luci.mk` and luci-base, but with a feed directory that does not hold `openuf`, so its
+   dependencies stay out of that job as well. The dependency list in the package comes from
+   the Makefile either way: `tools/pkg-depends.sh` reads each built package and fails the run
+   if a name from `tools/makefile-depends.sh` is missing. `EXTRA_DEPENDS` is not the answer:
+   25.12 rejects an unversioned one, and a versioned one is not met by a package that only
+   PROVIDES the name. The other slow part is not ours: a snapshot SDK image downloads the SDK
+   from OpenWrt's CDN on every run, 2 minutes on a good day and 17 on 2026-12-31.
    `.github/workflows/packages.yml` runs the same build on a pull request that touches the
-   packaging, against the newest release's archive, without publishing anything.
+   packaging, against the newest release's archive, publishing nothing.
 3. **publish**: attach the `.ipk`, `.apk` and the source archive to the release.
 
 Formalities the feeds check on submission: `PKG_MAINTAINER`, `PKG_LICENSE:=GPL-3.0-or-later`,
