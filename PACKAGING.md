@@ -271,6 +271,15 @@ script is syntax-checked in `verify`).
    are `PKGARCH:=all`, so one architecture per format is enough. The luci app's Makefile
    includes `luci.mk` from the SDK's luci feed; the same file is included as `../../luci.mk`
    when it lives inside `openwrt/luci`.
+   Before the SDK runs, `tools/sdk-runtime-deps.sh` moves each package's `DEPENDS` to
+   `EXTRA_DEPENDS` in the workflow's checkout (never in the tree). `make package/x/compile`
+   builds everything in `DEPENDS` first in case it is linked against; these packages link
+   nothing, and the SDK spent 18 and 32 minutes of the 2026-12-22 release compiling hostapd
+   (14 of them), iproute2, libbpf, OpenSSL and luci-base. `EXTRA_DEPENDS` reaches the
+   package's dependency list unchanged and is not compiled. `tools/pkg-depends.sh` then reads
+   each built package and fails the run if a dependency named in a Makefile is missing.
+   `.github/workflows/packages.yml` runs the same build on a pull request that touches the
+   packaging, against the newest release's archive, without publishing anything.
 3. **publish**: attach the `.ipk`, `.apk` and the source archive to the release.
 
 Formalities the feeds check on submission: `PKG_MAINTAINER`, `PKG_LICENSE:=GPL-3.0-or-later`,

@@ -103,6 +103,18 @@ jobs:
           bash -n openuf/hook/openuf-cli.sh && dash -n openuf/hook/openuf-cli.sh
           bash -n openuf/hook/openuf-rrb.sh && dash -n openuf/hook/openuf-rrb.sh
           bash -n openuf/etc/init.d/openuf-rrb || true  # rc.common sourcing, as openuf's
+          # The release build's two helpers run on a runner, under its sh and
+          # its awk (mawk, not the BSD awk of a dev machine). Run the rewrite
+          # for real on a copy: the first place it would otherwise fail is a
+          # release, after the tag exists.
+          bash -n tools/sdk-runtime-deps.sh && dash -n tools/sdk-runtime-deps.sh
+          bash -n tools/pkg-depends.sh && dash -n tools/pkg-depends.sh
+          cp -r package "$RUNNER_TEMP/pkg"
+          sh tools/sdk-runtime-deps.sh "$RUNNER_TEMP/pkg"
+          grep -q '^  EXTRA_DEPENDS:=lua, .*hostapd-utils.*kmod-sched-act-police$' "$RUNNER_TEMP/pkg/openuf/Makefile"
+          ! grep -q '^[[:space:]]*+' "$RUNNER_TEMP/pkg/openuf/Makefile"
+          grep -q '^LUCI_EXTRA_DEPENDS:=luci-base, openuf, uhttpd-mod-ucode$' "$RUNNER_TEMP/pkg/luci-app-openuf/Makefile"
+          grep -q '^LUCI_DEPENDS:=$' "$RUNNER_TEMP/pkg/luci-theme-halo/Makefile"
           # The LuCI packages' uci-defaults run under busybox ash on the device.
           for f in package/luci-app-openuf/root/etc/uci-defaults/* package/luci-theme-halo/root/etc/uci-defaults/*; do
             bash -n "$f" && dash -n "$f"

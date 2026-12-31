@@ -1,0 +1,95 @@
+# Package build check: build the three packages with both OpenWrt SDKs exactly
+# as the Release workflow does, without tagging or publishing anything.
+#
+# The Release workflow is the only other place the SDK runs, and a mistake in
+# a package Makefile, in tools/sdk-runtime-deps.sh or in the build steps used
+# to surface there -- after the tag and the release existed. This runs the
+# same steps against the newest release's source archive (the package
+# Makefile downloads its source from a release, so one has to exist) when a
+# pull request touches the packaging, or by hand.
+#
+# What it does not cover: the daemon's files come from that release's archive,
+# not from the pull request. tests.yml is what checks those.
+name: Package build check
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "package/**"
+      - "tools/sdk-runtime-deps.sh"
+      - "tools/pkg-depends.sh"
+      - ".github/workflows/packages.yml"
+      - ".github/workflows/release.yml"
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    name: Build ${{ matrix.format }} with the ${{ matrix.sdk }} SDK
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: x86_64-24.10-SNAPSHOT
+            format: ipk
+          - sdk: x86_64-25.12-SNAPSHOT
+            format: apk
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point the Makefiles at the newest release's archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          TAG=$(gh release view --json tagName --jq .tagName)
+          VERSION=${TAG#v}
+          gh release download "$TAG" --pattern "openuf-$VERSION.tar.gz.sha256" --dir "$RUNNER_TEMP"
+          SHA256=$(cut -d' ' -f1 "$RUNNER_TEMP/openuf-$VERSION.tar.gz.sha256")
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$VERSION/" package/openuf/Makefile package/luci-app-openuf/Makefile
+          sed -i "s/^PKG_HASH:=.*/PKG_HASH:=$SHA256/" package/openuf/Makefile
+          sed -i "s|/releases/download/[^/]*/|/releases/download/$TAG/|" package/openuf/Makefile
+          grep -E '^PKG_(VERSION|HASH|SOURCE_URL):=' package/openuf/Makefile
+      - name: Declare the run-time dependencies without having the SDK compile them
+        # No pipe into tee: the step's shell has no pipefail, and a failed
+        # rewrite must stop the run.
+        run: |
+          sh tools/sdk-runtime-deps.sh package > sdk-deps.txt
+          cat sdk-deps.txt
+      - name: Build with the OpenWrt SDK
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.sdk }}
+          FEEDNAME: openuf
+          FEED_DIR: ${{ github.workspace }}/package
+          PACKAGES: openuf luci-app-openuf luci-theme-halo
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+      - name: Keep the per-package build logs when the SDK fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-logs-${{ matrix.format }}
+          path: logs/
+          if-no-files-found: ignore
+      - name: Collect the packages
+        run: |
+          mkdir -p out
+          find bin -type f \( -name 'openuf*.ipk' -o -name 'openuf*.apk' -o -name 'luci-app-openuf*.ipk' -o -name 'luci-app-openuf*.apk' -o -name 'luci-theme-halo*.ipk' -o -name 'luci-theme-halo*.apk' \) -exec cp -v {} out/ \;
+          ls -l out
+          [ "$(ls out | wc -l)" -eq 3 ] || { echo "expected three packages" >&2; exit 1; }
+      - name: Check the packages declare their dependencies
+        run: |
+          while IFS= read -r line; do
+            pkg=${line%%/Makefile:*}; pkg=${pkg##*/}
+            want=$(printf '%s' "${line#*: }" | tr -d ',')
+            f=$(ls out/"$pkg"[_-][0-9]*)
+            sh tools/pkg-depends.sh "$f" $want
+          done < sdk-deps.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openuf-${{ matrix.format }}
+          path: out/*

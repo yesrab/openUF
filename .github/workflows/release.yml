@@ -132,7 +132,8 @@ jobs:
       - name: Shell syntax, both shells
         run: |
           for f in setup.sh install.sh update.sh tools/deploy.sh tools/dist.sh \
-              tools/release-archive.sh openuf/etc/init.d/openuf openuf/hook/*.sh \
+              tools/release-archive.sh tools/sdk-runtime-deps.sh tools/pkg-depends.sh \
+              openuf/etc/init.d/openuf openuf/hook/*.sh \
               package/openuf/test.sh; do
             bash -n "$f" && dash -n "$f"
           done
@@ -188,6 +189,22 @@ jobs:
           # The committed URL says v<version>; a tag made by hand may lack the v.
           sed -i "s|/releases/download/[^/]*/|/releases/download/$TAG/|" package/openuf/Makefile
           grep -E '^PKG_(VERSION|HASH|SOURCE_URL):=' package/openuf/Makefile
+      # Without this the SDK compiles every run-time dependency from source
+      # before packaging three sets of scripts: 18 and 32 minutes on
+      # 2026-12-22, fourteen of them hostapd. See the script for why moving
+      # DEPENDS to EXTRA_DEPENDS is safe, and the check after the build.
+      - name: Declare the run-time dependencies without having the SDK compile them
+        # No pipe into tee: the step's shell has no pipefail, and a failed
+        # rewrite must stop the run. A rebuild of a tag from before this
+        # script existed has no such file and builds the slow way.
+        run: |
+          if [ -f tools/sdk-runtime-deps.sh ]; then
+            sh tools/sdk-runtime-deps.sh package > sdk-deps.txt
+          else
+            echo "this tree predates tools/sdk-runtime-deps.sh: the SDK will compile the dependencies"
+            : > sdk-deps.txt
+          fi
+          cat sdk-deps.txt
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@main
         env:
@@ -202,8 +219,8 @@ jobs:
           # and there is no files/*.init here anyway: the init script ships
           # inside the source archive and is syntax-checked in `verify`.
           NO_SHFMT_CHECK: true
-          # Not V=s: the SDK first compiles every dependency (lua, libubox,
-          # openssl, lldpd, the luci base...) on four cores, and verbose
+          # Not V=s: the SDK still compiles the host tools luci.mk needs
+          # (lua, luci-base's jsmin and po2lmo) on four cores, and verbose
           # output from all of them interleaved is unreadable in the Actions
           # viewer. BUILD_LOG (the action's default) keeps a log per package
           # under logs/, uploaded below when something fails.
@@ -219,6 +236,16 @@ jobs:
           mkdir -p out
           find bin -type f \( -name 'openuf*.ipk' -o -name 'openuf*.apk' -o -name 'luci-app-openuf*.ipk' -o -name 'luci-app-openuf*.apk' -o -name 'luci-theme-halo*.ipk' -o -name 'luci-theme-halo*.apk' \) -exec cp -v {} out/ \;
           ls -l out
+      # Before anything is published: each package must still tell the package
+      # manager about every dependency its Makefile names.
+      - name: Check the packages declare their dependencies
+        run: |
+          while IFS= read -r line; do
+            pkg=${line%%/Makefile:*}; pkg=${pkg##*/}
+            want=$(printf '%s' "${line#*: }" | tr -d ',')
+            f=$(ls out/"$pkg"[_-][0-9]*)
+            sh tools/pkg-depends.sh "$f" $want
+          done < sdk-deps.txt
       - uses: actions/upload-artifact@v4
         with:
           name: openuf-${{ matrix.format }}
