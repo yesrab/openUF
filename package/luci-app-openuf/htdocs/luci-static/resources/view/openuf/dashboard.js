@@ -285,7 +285,7 @@ return view.extend({
 			const age = m.uf.lastOk ? m.uf.now - m.uf.lastOk : null;
 			const host = m.uf.inform ? m.uf.inform.replace(/^https?:\/\/([^/:]+).*$/, '$1') : null;
 			let state, value, detail;
-			if (!m.uf.running) { state = 'bad'; value = _('openUF stopped'); detail = m.uf.error ? _('Configuration does not load') : _('The service is not running'); }
+			if (!m.uf.running) { state = 'bad'; value = _('openUF stopped'); detail = m.uf.error ? _('Configuration doesn\'t load') : _('The service isn\'t running'); }
 			else if (!m.uf.adopted) { state = 'warn'; value = _('Not adopted'); detail = host ? _('Waiting for %s').format(host) : _('Waiting for a controller'); }
 			else if (age != null && age > 120) { state = 'warn'; value = _('Adopted'); detail = _('Last contact %s ago').format(fmtDuration(age)); }
 			else { state = 'ok'; value = _('Adopted'); detail = host ? '%s · %s'.format(host, age != null ? _('%ds ago').format(age) : _('in touch')) : _('in touch'); }
@@ -585,11 +585,11 @@ return view.extend({
 		const state = !u.running ? 'bad' : u.adopted ? 'ok' : 'warn';
 		const age = (ts) => ts ? _('%s ago').format(fmtDuration(u.now - ts)) : null;
 		dom.content(this.nodes.uf, [
-			row(_('Adoption'), [ E('span', { 'class': 'uf-pill', 'data-state': state }, [ !u.running ? _('openUF is not running') : u.adopted ? _('Adopted') : _('Not adopted yet') ]) ]),
+			row(_('Adoption'), [ E('span', { 'class': 'uf-pill', 'data-state': state }, [ !u.running ? _('openUF isn\'t running') : u.adopted ? _('Adopted') : _('Not adopted yet') ]) ]),
 			row(_('Controller'), u.inform),
 			row(_('Last contact'), u.lastOk ? age(u.lastOk) : _('none yet')),
 			row(_('Last failure'), u.lastFail ? [ text(age(u.lastFail)), u.lastFailMsg ? E('span', { 'class': 'uf-quiet' }, [ ' · ' + u.lastFailMsg ]) : '' ] : _('none')),
-			row(_('Presented as'), u.identity ? [ text(u.identity), u.model ? E('span', { 'class': 'uf-quiet' }, [ ' (' + u.model + ')' ]) : '', u.fw ? E('span', { 'class': 'uf-quiet' }, [ ' · ' + _('firmware %s').format(u.fw) ]) : '' ] : null),
+			row(_('Appears as'), u.identity ? [ text(u.identity), u.model ? E('span', { 'class': 'uf-quiet' }, [ ' (' + u.model + ')' ]) : '', u.fw ? E('span', { 'class': 'uf-quiet' }, [ ' · ' + _('firmware %s').format(u.fw) ]) : '' ] : null),
 			row(_('Hardware profile'), u.profile),
 			row(_('openUF version'), u.version),
 			u.error ? row(_('Problem'), [ E('span', { 'class': 'uf-weak' }, [ text(u.error) ]) ]) : ''
