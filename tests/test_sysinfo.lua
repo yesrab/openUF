@@ -330,6 +330,46 @@ return {
 		end
 	},
 	{
+		name = "sysinfo: sta_akms() and its cache give the generation a station associated with",
+		fn = function()
+			local files = {["/proc/uptime"] = "1000.00 0\n"}
+			local A, B, C, D, E = "00:00:5e:00:53:31", "00:00:5e:00:53:32", "00:00:5e:00:53:33",
+				"00:00:5e:00:53:34", "00:00:5e:00:53:35"
+			-- AP1, 2026-12-31: the flag sets of an iPhone, a WiFi 5 server and
+			-- an ESP32, plus an EHT set and a legacy one.
+			local text = A .. "\nflags=[AUTH][ASSOC][AUTHORIZED][WMM][MFP][HT][VHT][HE]\n"
+				.. B .. "\nflags=[AUTH][ASSOC][AUTHORIZED][WMM][MFP][HT][VHT]\n"
+				.. C .. "\nflags=[AUTH][ASSOC][AUTHORIZED][SHORT_PREAMBLE][WMM][HT]\n"
+				.. D .. "\nflags=[AUTH][ASSOC][AUTHORIZED][WMM][HT][VHT][HE][EHT]\n"
+				.. E .. "\nflags=[AUTH][ASSOC][AUTHORIZED][SHORT_PREAMBLE]\n"
+			local runs = 0
+			with_fixtures(files, {}, function()
+				sysinfo._run_cmd = function() runs = runs + 1; return text end
+				local _, listed, g = sysinfo.sta_akms({"phy1-ap0"})
+				assert_eq(g[A], "ax", "[HE] is WiFi 6")
+				assert_eq(g[B], "ac", "[VHT] without [HE] is WiFi 5")
+				assert_eq(g[C], "n", "[HT] alone is WiFi 4: [AUTHORIZED] is not a match for it")
+				assert_eq(g[D], "be", "[EHT] wins")
+				assert_eq(g[E], nil, "no HT flag: none")
+				assert_true(listed[E], "but listed")
+
+				local stas = {{mac = A, bss = "phy1-ap0", conn = 100}, {mac = E, bss = "phy1-ap0", conn = 50}}
+				runs = 0
+				local _, gens = sysinfo.sta_akms_cached(stas)
+				assert_eq(runs, 1, "first heartbeat asks hostapd")
+				assert_eq(gens[A], "ax", "generation alongside the AKM")
+				assert_eq(gens[E], nil, "legacy station: none")
+				files["/proc/uptime"] = "1015.00 0\n"
+				stas[1].conn, stas[2].conn = 115, 65
+				_, gens = sysinfo.sta_akms_cached(stas)
+				assert_eq(runs, 1, "second heartbeat: from the cache")
+				assert_eq(gens[A], "ax", "cached generation")
+				assert_eq(gens[E], nil, "cached as having none")
+			end)
+			sysinfo._akm_cache = {}
+		end
+	},
+	{
 		name = "sysinfo: sta_akms_cached() asks hostapd once per association",
 		fn = function()
 			local files = {["/proc/uptime"] = "1000.00 0\n"}

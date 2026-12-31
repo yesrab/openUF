@@ -1644,6 +1644,12 @@ The attribute list `KHUkYjHujLgFBD` copies verbatim off each incoming entry is e
 `"channel", "radio", "name", "signal", "rssi", "tx_rate", "rx_rate", "tx_packets",
 "rx_packets", "tx_bytes", "rx_bytes"`.
 
+**The booleans are the generation the station associated with** (hostapd `all_sta`
+`flags=…[HT][VHT][HE][EHT]`, cached per association next to the AKM), since 2026-12-31. They
+were the generation of the last frame's rate, and an idle client is sent null frames at a
+legacy rate: on AP1 an 802.11n ESP32 read "WiFi 3" and a WiFi 5 server "WiFi 2" while quiet.
+The frame rate still decides when hostapd gives no answer. `nss` is still the last frame's.
+
 **Why the `is_11*` booleans matter more than `radio_proto`.** The live, still-connected client
 display is computed by `com.ubnt.service.devmgr.HCKpgcBFPLu` → `com.ubnt.g.s.jRsSex`, which
 **ignores the `radio_proto` string entirely**:
@@ -1832,6 +1838,23 @@ Per `scan_table[]` entry — the consumer DTO `com.ubnt.service.aO.bLwwMKkr` (li
 | **`band`** | A field **distinct from `radio`** but taking the identical enum values. The Environment tab's list selector applies an *unconditional* filter upstream of every visible sidebar filter: `A.filter(A=>!!T.R?.[A?.band]?.[A?.bw>0?A.bw:m.L?.[A?.band]])`. `T.R[undefined]` is `undefined`, so an entry without `band` fails silently for every row — indistinguishable from "no data", regardless of filter state. |
 | **`bw`** | Channel width MHz. The "Ch. Width" cell reads it directly and renders nothing when falsy: `renderCell:({bw:A})=>A?…:null`. Parsed from `iw`'s `BSS operating channel width: N MHz` (only present for HE/VHT-capable neighbours), defaulting to `20` — legacy-safe and valid on both bands. |
 | **`age`** | **Elapsed seconds, not an absolute timestamp.** The ingestion code reads `getInt("age")` and computes `last_seen = report_time − age` itself; it also **silently drops any entry with `age >= 30`** as a staleness guard. Sending an absolute timestamp under either key yields an empty result with no error. Parsed from `iw`'s `last seen: N ms ago`. |
+
+**The WiFi Scanner's "Standard" column is not a per-network fact** (Network 11.1.69 bundle,
+`wifi-scanner` chunk, read 2026-12-31). The cell is
+`renderCell:({radio:e})=>zi[e.toUpperCase()]`, a fixed label per `radio` value: `ng` →
+"802.11n/b/g/be", `na` → "802.11n/a/be", `na_ac` → "802.11n/a/ac", `na_ax` →
+"802.11n/a/ac/ax", `6e` → "802.11ax/be". 2.4 GHz has one label, so every 2.4 GHz row reads
+"802.11n/b/g/be" on any AP. **Do not send `na_ac`/`na_ax` to refine 5 GHz rows:** the page's
+band filter is `t.band.includes(e.radio)` against exactly `ng`/`na`/`6e`, so such a row
+disappears from the 5 GHz view. A genuine U6 Pro's scan rows carry no generation field either.
+
+**`vap_table[].bw`** is the live width of that VAP in MHz, sent by the firmware (U6 Pro
+mca-dump: `"bw": 160`). The Radios view computes width as
+`(radio, vap) => vap?.bw ? vap.bw : +radio.ht || default[radio.radio]` over the first
+`vap_table` entry of the radio, so without `bw` it shows the controller's own *configured*
+width. openUF sent none until 2026-12-31: AP2, configured 40 MHz and raised to HE80 by the
+board's `htmode_floor`, was displayed as 40 MHz. Now read per netdev from `iw dev` (a mesh
+child's uplink station can hold 160 MHz while its BSS beacons 80).
 
 `is_rogue` is much narrower than the tab name suggests: set true only when a neighbouring BSSID
 broadcasts the **same essid as one of the site's own configured networks** (an evil-twin check

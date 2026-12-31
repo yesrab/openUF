@@ -1146,6 +1146,35 @@ return {
 		end
 	},
 	{
+		name = "inform json: a station's generation is the one it associated with; a vap carries its live width",
+		fn = function()
+			inform._sta_stats_cache = {}
+			local si = inform._sysinfo
+			local orig_c, orig_w = si.sta_akms_cached, si.iface_width
+			local ok, err = pcall(function()
+				si.sta_akms_cached = function() return {}, {} end
+				si.iface_width = function() return nil end
+				local v = build({with_uci = true, with_clients = true}).vap_table[1]
+				local s = v.sta_table[1]
+				assert_true(s.is_11n, "hostapd silent: the frame rate still decides")
+				assert_eq(v.bw, nil, "no live width: no bw, the controller shows its setting")
+				-- The same station, idle or not: what it associated with.
+				local mac = s.mac:lower()
+				si.sta_akms_cached = function() return {}, {[mac] = "ax"} end
+				si.iface_width = function() return 80 end
+				inform._sta_stats_cache = {}
+				v = build({with_uci = true, with_clients = true}).vap_table[1]
+				s = v.sta_table[1]
+				assert_true(s.is_11ax, "associated as HE: is_11ax")
+				assert_false(s.is_11n, "not reported by the HT rate of its last frame")
+				assert_eq(s.radio_proto, "ax", "radio_proto follows")
+				assert_eq(v.bw, 80, "the vap's own live width in MHz")
+			end)
+			si.sta_akms_cached, si.iface_width = orig_c, orig_w
+			if not ok then error(err, 0) end
+		end
+	},
+	{
 		name = "inform json: sta state, is_11r and noise are left out when nothing can say",
 		fn = function()
 			inform._sta_stats_cache = {}
