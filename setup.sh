@@ -221,6 +221,7 @@ OPT_CONTROLLER=""
 OPT_BOOTSTRAP=""       # ""=ask 1=yes 0=no
 OPT_EXCLUSIVE=""       # ""=ask 1=yes 0=no  (conf.use_only_unifi_wlan)
 OPT_L2=""              # ""=derive 1=on 0=off
+OPT_BVLAN=""           # ""=derive (mt7531 DSA: on) 1=on 0=off
 OPT_COUNTRY=""         # ""=ask; "none" or a 2-letter code
 HEADLESS=""            # ""=ask 1=daemon only, as files  0=the packages, with LuCI
 OPT_THEME=""           # ""=ask 1=yes 0=no  (luci-theme-halo; web install only)
@@ -247,7 +248,7 @@ is asked interactively (or takes its default under --yes).
                               192.168.1.20/24  |  192.168.1.20,255.255.255.0
       --lan-gateway IP      default route for a static address
       --lan-dns "IP [IP]"   resolvers for a static address
-      --modelmap NAME       hardware profile, e.g. jiorouter-ax6000-jidu6101,
+      --modelmap NAME       hardware profile, e.g. buffalo-wsr-3200ax4s,
                             generic-dualband-ap, or "auto" to generate one
       --controller HOST     controller IP/hostname, or a full inform URL
                             (default: none — rely on L2 auto-discovery)
@@ -262,6 +263,12 @@ is asked interactively (or takes its default under --yes).
                             programmed into the driver instead of the
                             controller's (see the prompt for why). --no-country
                             or an empty answer leaves it off (the default)
+      --bridge-vlan-ports / --no-bridge-vlan-ports
+                            per-port VLAN via the switch ASIC's bridge-vlan
+                            table instead of moving sockets between bridges
+                            (default: on for a detected MT7531 DSA switch,
+                            where the socket-move blackholes unicast; off
+                            elsewhere)
       --l2-announce / --no-l2-announce
                             L2 discovery broadcasts (default: derived — see
                             the "Adoption path" note during the run)
@@ -314,6 +321,8 @@ while [ $# -gt 0 ]; do
 		--shared-wlan)       OPT_EXCLUSIVE=0 ;;
 		--country)           shift; need_val --country "$#"; OPT_COUNTRY=${1:-} ;;
 		--no-country)        OPT_COUNTRY=none ;;
+		--bridge-vlan-ports) OPT_BVLAN=1 ;;
+		--no-bridge-vlan-ports) OPT_BVLAN=0 ;;
 		--l2-announce)       OPT_L2=1 ;;
 		--no-l2-announce)    OPT_L2=0 ;;
 		--web|--luci)        HEADLESS=0 ;;
@@ -495,6 +504,40 @@ elif [ "$IS_DSA" = 1 ];    then SWITCH_KIND=DSA
 else                             SWITCH_KIND="none/unknown"
 fi
 say "  switch     $SWITCH_KIND"
+
+# MT7531 detection. It decides the bridge_vlan_ports default: on this ASIC
+# openUF's default DSA per-port VLAN (moving the assigned socket into a
+# software VLAN bridge) blackholes unicast -- correct-subnet DHCP, then
+# nothing -- and the learning-off workaround floods the main network
+# (measured on a Buffalo WSR-3200AX4S, 2026-12-22/23; switchvlan.lua has
+# the evidence). Programming the ASIC's own VLAN table via bridge-vlan
+# is the working path there, so setup enables it by default on a
+# detected MT7531 and nowhere else: mt7530 boards run the socket-move
+# verified, and rewriting the management bridge's shape is not a default
+# to spring on a board that does not need it. --no-bridge-vlan-ports
+# opts out; --bridge-vlan-ports forces it on any DSA board.
+#
+# Two signals, either is enough: the device tree's switch node
+# (compatible "mediatek,mt7531", present on every mt7531 DTS) and the
+# board name, for an image whose /proc/device-tree is not populated.
+# The board list is only boards this tree ships a profile for; a new
+# mt7531 board is caught by the device tree without a list edit.
+# Refuse-rather-than-guess still holds: no signal, no auto-enable.
+detect_mt7531() {   # detect_mt7531 <device-tree-root> <board-name> -> how, or nothing
+	case "$2" in
+		buffalo,wsr-3200ax4s|jiorouter,ax6000-jidu6101|jiorouter,ax6000-jidu6j01)
+			printf '%s\n' "board $2"; return 0 ;;
+	esac
+	if [ -n "$1" ] && [ -d "$1" ] && grep -rqs -a 'mediatek,mt7531' "$1" 2>/dev/null; then
+		printf '%s\n' "device tree"; return 0
+	fi
+	return 1
+}
+MT7531_HOW=""
+if [ "$IS_DSA" = 1 ]; then
+	MT7531_HOW=$(detect_mt7531 /proc/device-tree "$BOARD" || true)
+	[ -n "$MT7531_HOW" ] && say "  switch chip MT7531 ($MT7531_HOW)"
+fi
 
 # Overlay space. openUF is ~130 KB; the optional feature packages together are
 # larger than it, and nftables alone is ~490 KB with its kernel modules.
@@ -768,6 +811,33 @@ if [ "$MODELMAP" = auto ] && [ "$IS_DSA" != 1 ]; then
        correct dev.conf.vlan by hand, per openuf/modelmap/*.lua."
 fi
 
+# bridge_vlan_ports resolution. The chosen profile may also declare the
+# chip (dev.conf.switch_chip) -- that covers a profile picked by hand on
+# a board whose device tree said nothing. An explicit option always wins.
+MAP_CHIP=""
+if [ "$MODELMAP" != auto ] && [ -f "$MAPDIR/$MODELMAP.lua" ]; then
+	MAP_CHIP=$(sed -n 's/^dev\.conf\.switch_chip[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+		"$MAPDIR/$MODELMAP.lua" | head -1)
+fi
+if [ -n "$OPT_BVLAN" ]; then
+	BVLAN=$OPT_BVLAN
+	BVLAN_WHY="--$([ "$BVLAN" = 1 ] && echo bridge-vlan-ports || echo no-bridge-vlan-ports)"
+elif [ "$IS_DSA" = 1 ] && { [ -n "$MT7531_HOW" ] || [ "$MAP_CHIP" = mt7531 ]; }; then
+	BVLAN=1
+	BVLAN_WHY="MT7531 detected (${MT7531_HOW:-profile $MODELMAP}); the socket-move blackholes unicast on this ASIC"
+else
+	BVLAN=0
+	BVLAN_WHY="no MT7531 detected; the socket-move is the verified path here"
+fi
+if [ "$BVLAN" = 1 ] && [ "$IS_DSA" != 1 ]; then
+	die "--bridge-vlan-ports needs a DSA switch (this one is $SWITCH_KIND);
+       the bridge-vlan table is how a DSA ASIC is programmed."
+fi
+say ""
+say "  Per-port VLAN: $([ "$BVLAN" = 1 ] && echo 'bridge-vlan ASIC table' || echo 'socket-move between bridges')"
+say "    $BVLAN_WHY"
+[ "$BVLAN" = 1 ] && say "    (opt out with --no-bridge-vlan-ports)"
+
 head1 "3/8  Controller"
 say "  Leave blank to be discovered on this LAN (the controller's Devices page"
 say "  shows the AP by itself). Give an address when the controller is on"
@@ -937,6 +1007,7 @@ if [ "$DO_AP_MODE" = 1 ]; then
 	say "    disabled        firewall, dnsmasq (DHCP/DNS), odhcpd"
 fi
 say "  Hardware profile  $MODELMAP"
+say "  Per-port VLAN     $([ "$BVLAN" = 1 ] && echo 'bridge-vlan ASIC table' || echo socket-move) ($BVLAN_WHY)"
 say "  Controller        ${INFORM_URL:-L2 auto-discovery}"
 say "  Bootstrap account $([ "$OPT_BOOTSTRAP" = 1 ] && echo 'yes (ubnt/ubnt, self-locking)' || echo no)"
 say "  Controller WLANs  $([ "$OPT_EXCLUSIVE" = 1 ] && echo 'exclusive' || echo 'alongside existing SSIDs')"
@@ -1384,6 +1455,14 @@ if [ "$HEADLESS" = 1 ]; then
 		ok "hand-configured SSIDs keep broadcasting"
 	fi
 
+	if [ "$BVLAN" = 1 ]; then
+		conf_set bridge_vlan_ports true
+		ok "bridge_vlan_ports on ($BVLAN_WHY)"
+	else
+		conf_set bridge_vlan_ports false
+		ok "bridge_vlan_ports off ($BVLAN_WHY)"
+	fi
+
 	if [ "$OPT_L2" = 1 ]; then
 		conf_set l2_announce true
 		ok "L2 discovery broadcasts on"
@@ -1557,6 +1636,8 @@ else
 		uci set openuf.main.use_only_unifi_wlan=0
 		ok "hand-configured SSIDs keep broadcasting"
 	fi
+	uci set "openuf.main.bridge_vlan_ports=$BVLAN"
+	ok "bridge_vlan_ports $([ "$BVLAN" = 1 ] && echo on || echo off) ($BVLAN_WHY)"
 	if [ "$OPT_L2" = 1 ]; then
 		uci set openuf.main.l2_announce=1
 		ok "L2 discovery broadcasts on"

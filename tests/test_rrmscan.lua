@@ -637,6 +637,18 @@ return {
 		end
 	},
 	{
+		-- An FT roam can associate without an auth notification. Both auth
+		-- hook consumers (assoctrack's set reset, the MAC-VLAN stale-FDB
+		-- clear) must have run before the station is authorized, so the
+		-- hook fires on assoc as well as auth.
+		name = "rrmscan: the auth hook also fires on assoc, for FT roams with no auth line",
+		fn = function()
+			local s = rrmscan.collector_script({on_auth = "true"})
+			assert_true(s:find("*'{ \"auth\": {\"address\":\"'*|*'{ \"assoc\": {\"address\":\"'*)", 1, true) ~= nil,
+				"one case arm matches both notifications")
+		end
+	},
+	{
 		-- Run for real: a stub `ubus` replays the captured events through the
 		-- script under sh. Probe requests never reach the file; every event a
 		-- consumer reads does, stamped.

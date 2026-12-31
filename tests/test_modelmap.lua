@@ -808,4 +808,36 @@ return {
 			assert_eq(#dev.openuf.uap.hwassign, 2, "both radios reported")
 		end
 	},
+	{
+		name = "modelmap: buffalo-wsr-3200ax4s pins the verified MT7531 board",
+		fn = function()
+			-- Hardware-verified 2026-12-22..24 (OpenWrt 25.12.7, adopted
+			-- as U6-IW): per-port VLAN, tagged trunk and VNO roaming all
+			-- run on this profile with bridge_vlan_ports on.
+			local dev = dofile(MODELMAP_DIR .. "/buffalo-wsr-3200ax4s.lua")
+			assert_eq(#dev.openwrt_boards, 1, "exactly one compatible string")
+			assert_eq(dev.openwrt_boards[1], "buffalo,wsr-3200ax4s", "the DTS compatible setup.sh matches")
+			assert_eq(dev.conf.switch_chip, "mt7531", "setup.sh auto-enables bridge_vlan_ports off this")
+			assert_eq(dev.conf.net.lan_cpueth, "br-lan", "the LAN bridge, per the DSA rule")
+			assert_eq(dev.conf.net.lan_vlanid, 1, "management VLAN")
+			assert_eq(dev.conf.net.wan_cpueth, "wan", "WAN socket is Port 5, the uplink")
+			assert_eq(dev.conf.net.uplink_detect, "fdb", "uplink is detected, never declared")
+			assert_nil(dev.conf.vlan, "no swconfig port map")
+			local ports = dev.conf.net.ports
+			assert_eq(#ports, 5, "LAN1-4 + WAN")
+			local by_idx = {}
+			for _, p in ipairs(ports) do
+				by_idx[p.idx] = p.ifname
+				assert_nil(p.uplink, "port " .. p.idx .. " is not statically flagged uplink")
+				assert_nil(p.swport, "port " .. p.idx .. " carries no swconfig port")
+			end
+			assert_eq(by_idx[1], "lan1", "idx 1 = LAN1")
+			assert_eq(by_idx[4], "lan4", "idx 4 = LAN4")
+			assert_eq(by_idx[5], "wan", "idx 5 = WAN socket (uplink, opposite a real U6-IW)")
+			assert_eq(dev.conf.led, "amber:power", "Locate blinks the power LED, verified and kept")
+			assert_eq(dev.conf.radio.na.htmode_floor, "HE80", "controller HE40 raised, verified ch44/80")
+			assert_eq(dev.openuf.uap.ufmodel, "u6iw", "presents as a U6-InWall")
+			assert_eq(table.concat(dev.openuf.uap.hwassign, ","), "radio0,radio1", "2.4 GHz then 5 GHz")
+		end
+	},
 }

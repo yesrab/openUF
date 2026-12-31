@@ -54,6 +54,10 @@ dev.conf = {}
 -- variants share this compatible string.
 dev.openwrt_boards = {"jiorouter,ax6000-jidu6j01"}
 
+-- Switch ASIC: setup.sh enables bridge_vlan_ports by default on mt7531
+-- (the bridge-move blackholes unicast there; see switchvlan.lua).
+dev.conf.switch_chip = "mt7531"
+
 -- OpenWrt network layout.
 --
 -- lan_cpueth is "br-lan", the LAN BRIDGE, not a port -- and on this board that

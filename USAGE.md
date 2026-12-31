@@ -88,6 +88,19 @@ adopted `state.json`, else `conf.lua`'s default) actually is `https://`.
 wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh
 ```
 
+Unattended, with every answer as an option. Known boards (e.g. the Buffalo
+WSR-3200AX4S) are auto-detected, so `--modelmap` can be omitted:
+
+```sh
+# Auto-detect the board:
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --no-reboot
+
+# Or name the hardware profile explicitly:
+wget -qO- https://raw.githubusercontent.com/yesrab/openUF/main/setup.sh | sh -s -- \
+    --yes --controller 10.0.0.5 --modelmap buffalo-wsr-3200ax4s --no-reboot
+```
+
 This is the path to use unless you have a reason not to. It does everything in this
 guide's sections 1–3 plus the access-point conversion, in an order chosen so a failure
 never leaves the device unreachable — see REFERENCE.md's Quick start for the phase list
@@ -504,6 +517,10 @@ dev = dofile("modelmap/deco-m4r-v1.lua")
 -- eth0 and eth1; presents as a UAP-AC-HD):
 dev = dofile("modelmap/deco-m4r-v4.lua")
 
+-- For Buffalo WSR-3200AX4S (MT7622 + MT7531 DSA; presents as a U6-InWall;
+-- setup.sh auto-detects it and enables bridge_vlan_ports):
+dev = dofile("modelmap/buffalo-wsr-3200ax4s.lua")
+
 -- For JioRouter AX6000 JIDU6101 (MT7986A / filogic — a DSA board):
 dev = dofile("modelmap/jiorouter-ax6000-jidu6101.lua")
 
@@ -681,17 +698,21 @@ the LAN to a guessed socket. Two more DSA differences:
 
   **openUF turns MAC learning off on every socket it moves**, with a `config device`
   section named `openuf_brport<vid>_<socket>`, and on the tagged uplink sub-device with
-  `openuf_brport<vid>`. This is not a tuning knob. `br-openuf<vid>` is a *software* bridge,
-  but the moved socket is still a real port on the same ASIC as the uplink, and that ASIC
-  has **one** address table: let it learn the attached device against the socket and a
-  reply arriving VLAN-tagged on the uplink port hits that entry, the switch resolves the
-  frame in hardware to a port that is no longer in the uplink's bridge, and drops it.
-  Outbound is perfect throughout, which is what makes it so hard to see. Upstream measured
-  this on an AX3000T (mt7530): learning on, four DHCP DISCOVERs leave, nothing comes back;
-  learning off, DISCOVER → OFFER → REQUEST → ACK in 2 ms. A live reassignment still
-  converges slowly — an entry the ASIC learned before the move cannot be deleted and ages
-  out on its own in ~140 s, so give a freshly moved port three minutes before suspecting
-  anything else.
+  `openuf_brport<vid>`. This is not a tuning knob. `br-openuf<vid>` is a
+  *software* bridge, but the moved socket is still a real port on the same ASIC as the
+  uplink, and that ASIC has **one** address table: let it learn the attached device
+  against the socket and a reply arriving VLAN-tagged on the uplink port hits that entry,
+  the switch resolves the frame in hardware to a port that is no longer in the uplink's
+  bridge, and drops it. Outbound is perfect throughout, which is what makes it so hard to
+  see. Upstream measured this on an AX3000T (mt7530): learning on, four DHCP DISCOVERs
+  leave, nothing comes back; learning off, DISCOVER → OFFER → REQUEST → ACK in 2 ms. The
+  ⚠️ On mt7531 (Buffalo WSR-3200AX4S, 2026-12-22) the bridge-move blackholes unicast
+  even with those overrides, and turning learning off on the physical uplink socket
+  only appears to fix it: within ~40 minutes unknown-unicast flooding poisoned the
+  main network (IoT devices dropping, hosts misattributed). Do not revive that
+  workaround. The mt7531 path is the opt-in bridge-vlan table
+  (`bridge_vlan_ports`), which programs the ASIC VLAN membership directly and was
+  verified on the same Buffalo on 2026-12-23.
 
   With learning off the socket's hosts vanish from `bridge fdb`, which on a DSA board is the
   only wired-host source — so openUF installs a bridge-family nftables tap
@@ -705,9 +726,10 @@ the LAN to a guessed socket. Two more DSA differences:
   equals the row's `vlan`, defaulting to 1). Both are rebuilt from UCI at startup, since
   nftables keeps nothing across a reboot.
 
-  ⚠️ All of the above is upstream's work, verified on a Xiaomi AX3000T against a UCG Ultra.
-  The JioRouter boards' mt7531 is the same driver family, but this tree has not exercised
-  per-port VLAN on them yet.
+  ⚠️ The bridge-move design is upstream's work, verified on a Xiaomi AX3000T against a
+  UCG Ultra. On mt7531 use `bridge_vlan_ports` instead (verified on a Buffalo
+  WSR-3200AX4S). The JioRouter boards' mt7531 is the same driver family but has
+  not itself been exercised yet.
 
 The modelmap sets:
 - `dev.openwrt_boards`      — the OpenWrt board names this profile is for, e.g.
@@ -833,7 +855,7 @@ address; see § 2, "The device page".
 |---|---|
 | `modelmap` | `auto` (the shipped profile that declares this board), a profile name from `/usr/lib/openuf/modelmap/`, or `custom` (the `device`, `port`, `vlan`, `swport` and `radio` sections) |
 | `ufmodel` | `auto` (the profile's own identity), a name from `/usr/lib/openuf/ufmodel/`, or `custom` (the `identity` section) |
-| `inform_url`, `use_only_unifi_wlan`, `keep_wlan_section` (a list), `l2_announce`, `neighbour_scan_interval`, `rrm_enrichment`, `rrm_request_interval`, `assoc_tracker`, `neighbour_list`, `apply_rollback`, `device_login`, `encrypted_syslog`, `roam_assist_diff_db`, `igmp_snooping`, `rts_threshold_ng`, `rts_threshold_na`, `country_override`, `bootstrap_adopt_user`, `debug_dump_file`, `debug_dump_requests`, `debug_dump_max_bytes`, `state_file`, `unhandled_file` | The `conf.lua` option of the same name, below. Booleans are `1`/`0`; an empty string clears an optional one |
+| `inform_url`, `use_only_unifi_wlan`, `keep_wlan_section` (a list), `l2_announce`, `neighbour_scan_interval`, `rrm_enrichment`, `rrm_request_interval`, `assoc_tracker`, `neighbour_list`, `apply_rollback`, `device_login`, `encrypted_syslog`, `roam_assist_diff_db`, `igmp_snooping`, `bridge_vlan_ports`, `rts_threshold_ng`, `rts_threshold_na`, `country_override`, `bootstrap_adopt_user`, `debug_dump_file`, `debug_dump_requests`, `debug_dump_max_bytes`, `state_file`, `unhandled_file` | The `conf.lua` option of the same name, below. Booleans are `1`/`0`; an empty string clears an optional one |
 
 A custom hardware profile is the modelmap's fields as UCI sections -- one `port` section
 per RJ45 socket (`idx`, then `ifname` on DSA or `swport` on swconfig), a `vlan` section
@@ -1472,7 +1494,8 @@ or the device is stranded — and because an 8021q device on a bridge *port* cla
 frames before the bridge ever sees them, so a `bridge-vlan` declaring the same VID would
 receive nothing while looking correct in UCI.
 
-Scope on DSA: **Native VLAN only.** A bridge gives a port exactly one untagged home, which
+Scope on DSA bridge-move: **Native VLAN only** (the `bridge_vlan_ports` path below
+also honours tagged trunk membership -- Block All / Custom / Allow All). A bridge gives a port exactly one untagged home, which
 is what a Native VLAN is. A port given nothing but *tagged* VLANs is refused with a log line
 rather than half-applied (the controller's default "Tagged VLAN Management: Allow All" marks
 every non-native VLAN tagged — a default, not a request, and not warned about). The socket
@@ -1484,6 +1507,23 @@ then has it unticked receives a `system_cfg` with no `switch.*` keys at all rath
 gates set to `disabled`. openUF treats that as off only while it holds a ledger, so there is
 something to undo. Moving a socket between bridges is invisible to the attached host, which
 keeps its old lease on the wrong subnet — bounce the port or power-cycle the device.
+
+**mt7531 boards: `bridge_vlan_ports`.** The bridge-move above is broken on the
+MT7531 switch (measured on a Buffalo WSR-3200AX4S, 2026-12-22: DHCP completes, unicast
+to the gateway is blackholed by the ASIC's single address table, and the learning-off
+workaround floods the main network within the hour). setup.sh detects the MT7531 (device tree / board / profile) and enables
+it by default there (`--no-bridge-vlan-ports` opts out); by hand it is
+`bridge_vlan_ports = true` (UCI: `option bridge_vlan_ports '1'`): openUF then generates
+the whole `config bridge-vlan` table on `br-lan` from the controller's assignments --
+sections `openuf_bvlan<id>`, every socket native in exactly one VLAN, the uplink tagged
+into every other VLAN including tagged-SSID/PPSK/VNO VLANs -- and moves management to
+`br-lan.<mgmt vlan>` in the same commit (without that, `vlan_filtering` strands the AP:
+the CPU port is a tagged-only member). Learning stays on everywhere. Hand-written
+`bridge-vlan` sections on `br-lan` are refused, never overwritten -- remove them first
+(no reload needed) and the next push regenerates the table. Turning the option back off
+removes the table and restores the management shape on the next push. Verified by
+hand-written UCI on the Buffalo (2026-12-23, one-hour soak); the generated table is
+unit-tested to that exact shape.
 
 Three things must line up or the port is skipped rather than guessed at:
 
@@ -1735,9 +1775,16 @@ features), and the MAC Address Filter owning the same file decides the route (ra
 `accept_mac_file=` with no filter; `macfile` with the mapped addresses taken out of `maclist`
 under an allow list; the raw line minus the denied addresses under a deny list). Refused outright
 on a WLAN with RADIUS MAC authentication. The file is written before anything points at it: a
-file hostapd cannot read fails the whole BSS. ⚠️ Upstream captured the keys with a placeholder
-MAC; no real client has been moved to a VLAN by MAC, and the validation lab cannot emit the keys
-at all (its site has no gateway).
+file hostapd cannot read fails the whole BSS. Verified with a real client on a Buffalo
+WSR-3200AX4S (2026-12-22): first association and roaming between genuine APs work, but roaming
+from a genuine AP back to openUF left the client on 169.254 for minutes — its address was still
+learned on this AP's uplink (in `br-lan`, from flooded frames while it was on the other AP), so
+unicast DHCP replies were forwarded back out the uplink instead of to the station on the
+dynamic-VLAN bridge. The collector's auth hook therefore deletes a listed station's bridge FDB
+entries as it authenticates (`ucihelper.mac_vlan_fdb_shell`), before its first data frame; that
+needs the hostapd event collector, so with both `rrm_enrichment` and connection tracking off the
+roam waits for FDB ageing as it did before. The validation lab still cannot emit the keys at all
+(its site has no gateway).
 
 **Auto-channel limits: the site's DFS switch and channel blacklist** (Settings → Radios) only
 matter while a radio is on **Auto**, and are sent only to a device claiming `wifi_caps2 0x10`,

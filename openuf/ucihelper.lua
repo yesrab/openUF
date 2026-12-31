@@ -845,6 +845,62 @@ function M.mac_vlan_path(section)
 	return MACVLAN_DIR .. "/macvlan-" .. section
 end
 
+-- Shell fragment for the hostapd event collector (rrmscan.collector_script's
+-- on_auth hook, which also fires on "assoc"): when a station named in an
+-- accept file authenticates, delete every bridge FDB entry for its address.
+-- The station's MAC is in the named shell variable, already shape-checked by
+-- the collector.
+--
+-- Why: a Virtual Network Override client that roams here from a genuine AP
+-- arrives with its address already learned on this AP's uplink, from flooded
+-- broadcast/multicast frames while it was over there. The dynamic-VLAN
+-- netdev (<vap>-<vid>) is a different bridge from br-lan, so the stale
+-- uplink entry is not displaced by the station's own frames learning on the
+-- VLAN bridge -- both entries coexist, and unicast DHCP replies are
+-- forwarded back out the uplink instead of to the station. The client sits
+-- on 169.254 until the stale entry ages out (minutes; verified on a
+-- Buffalo WSR-3200AX4S, 2026-12-22, where deleting the uplink entry by hand
+-- restored DHCP immediately). Per-port VLANs never hit this because
+-- switchvlan turns MAC learning off on the sockets it moves; the wireless
+-- path has no socket to turn learning off on, so it clears the entry at the
+-- one moment it is certainly stale: authentication, before the station is
+-- authorized and any data frame -- DHCP included -- can cross. An entry
+-- from a previous association on this same AP goes too; the station's first
+-- frame relearns it on the right bridge.
+--
+-- Only addresses an accept file names pay for this. Every non-permanent
+-- entry for the station goes, `master` and `self` alike, each deleted
+-- with its own vlan: live on the Buffalo 2026-12-24, a del without the
+-- vlan argument left the vlan-88 master entry standing, and the ASIC's
+-- `self` entries outlived the master deletion and kept misdirecting the
+-- DHCP reply for ~30 s until ageing. The one exception is the wireless
+-- interface the station just associated on (wl*/-apN), whose entry is
+-- current by construction. `permanent` is one of the AP's own addresses.
+-- The grep anchors on "<mac> " because the accept
+-- file's lines are "<mac> <vid>"; a station not listed costs one grep over
+-- a few small files and nothing else. No `bridge` binary (ip-bridge is a
+-- declared dependency, but a tarball install on a minimal image may lack
+-- it) means the pipeline finds nothing and the roam behaves as it did
+-- before this existed -- degraded, never broken.
+function M.mac_vlan_fdb_shell(var)
+	return "grep -qs \"^$" .. var .. " \" " .. MACVLAN_DIR .. "/macvlan-* 2>/dev/null"
+		.. " && bridge fdb show 2>/dev/null"
+		.. " | awk -v m=$" .. var .. " '$1 == m && !/permanent/ {"
+		.. " dev = \"\"; vid = 0; kind = \"\";"
+		.. " for (i = 2; i <= NF; i++) {"
+		.. " if ($i == \"dev\") dev = $(i + 1);"
+		.. " else if ($i == \"vlan\") vid = $(i + 1);"
+		.. " else if ($i == \"master\" || $i == \"self\") kind = $i }"
+		.. " if (dev == \"\" || kind == \"\") next;"
+		.. " if (dev ~ /^wl/ || dev ~ /-ap[0-9]/) next;"
+		.. " print dev, vid, kind }'"
+		.. " | while read -r d v k; do"
+		.. " if [ \"$v\" != 0 ]; then bridge fdb del $" .. var
+		.. " dev \"$d\" \"$k\" vlan \"$v\" 2>/dev/null;"
+		.. " else bridge fdb del $" .. var
+		.. " dev \"$d\" \"$k\" 2>/dev/null; fi; done"
+end
+
 -- Decide what (if anything) this VAP's accept file will hold, before the
 -- wifi-iface section exists. Returns nil when there is nothing to write, or
 --   {path =, entries = {{mac=, vid=}, ...}, mode = "raw" | "macfile"}
@@ -1259,7 +1315,7 @@ end
 -- which is a specification, not decoration.
 --
 -- Returns the UCI network/interface section name.
-function M.ensure_vlan_network(cpueth, vlan_id)
+function M.ensure_vlan_network(cpueth, vlan_id, bvlan)
 	local uci = get_uci()
 	local cursor = uci.cursor()
 	local section_name = OPENUF_PREFIX .. "vlan" .. tostring(vlan_id)
@@ -1269,6 +1325,40 @@ function M.ensure_vlan_network(cpueth, vlan_id)
 	local port_section = OPENUF_PREFIX .. "brport" .. tostring(vlan_id)
 
 	local changed = false
+	if bvlan then
+		-- Bridge-vlan topology (switchvlan.bvlan_apply owns br-lan's
+		-- table): the VAP / dynamic-VLAN netdev must be a foreign port
+		-- of br-lan itself, or DSA assisted_learning_on_cpu_port never
+		-- sees the station and a roam-in keeps the stale ASIC entry on
+		-- the uplink (Buffalo, 2026-12-24; OpenWrt #11650). Naming an
+		-- interface whose device is <bridge>.<vid> is how netifd's vlan
+		-- hotplug enslaves it into the bridge with that VID untagged/
+		-- PVID -- the same mechanism that lands an untagged VAP in the
+		-- management VLAN via `lan` on br-lan.<mgmt_vid>. No soft
+		-- bridge, no learning-off override: IVL + assisted learning do
+		-- the work. cpueth must be the bridge for this shape; callers
+		-- gate on that.
+		if cursor:get("network", section_name, "device") ~= ifname then
+			cursor:set("network", section_name, "interface")
+			cursor:set("network", section_name, "device", ifname)
+			cursor:set("network", section_name, "proto", "none")
+			cursor:delete("network", section_name, "ifname")
+			cursor:delete("network", section_name, "type")
+			changed = true
+		end
+		-- Transition from the soft-bridge shape: its sections go in the
+		-- same commit, or netifd keeps br-lan.<vid> enslaved to
+		-- br-openuf<vid> and the hotplug never happens.
+		for _, sec in ipairs({br_section, port_section}) do
+			if cursor:get("network", sec, "name") ~= nil then
+				cursor:delete("network", sec)
+				changed = true
+			end
+		end
+		if changed then cursor:commit("network") end
+		M._network_dirty = M._network_dirty or changed
+		return section_name
+	end
 	if netifd_uses_device_sections(cursor) then
 		-- 21.02+: a named `config device` bridge, and the interface points at
 		-- it by name.
@@ -2204,6 +2294,13 @@ function M.apply_config(resp, cfg, opts)
 	local radio_table   = resp.radio_table   or {}
 	local vap_table     = resp.vap_table     or {}
 	local cpueth = cfg and cfg.net and cfg.net.lan_cpueth
+	-- Bridge-vlan topology for wireless VLANs, only under the same
+	-- opt-in that makes switchvlan generate br-lan's table, and only
+	-- when lan_cpueth names the bridge (the shape bvlan_apply
+	-- rewrites). A socket cpueth keeps the soft-bridge shape.
+	local bvlan = cfg and cfg.config
+		and cfg.config.bridge_vlan_ports == true
+		and type(cpueth) == "string" and cpueth:match("^br%-") ~= nil
 
 	-- "Minimum Data Rate" arrives per WLAN but OpenWrt's rate options are
 	-- per radio, so every VAP sharing a radio has to collapse to one setting.
@@ -2873,7 +2970,7 @@ function M.apply_config(resp, cfg, opts)
 			local vlan_networks = {}
 			if cpueth then
 				for _, vid in ipairs(M.vap_vlan_ids(vap)) do
-					vlan_networks[vid] = M.ensure_vlan_network(cpueth, vid)
+					vlan_networks[vid] = M.ensure_vlan_network(cpueth, vid, bvlan)
 					wanted_vlans[vid] = true
 				end
 			end
@@ -2988,7 +3085,7 @@ function M.apply_config(resp, cfg, opts)
 	for vid in pairs((opts and opts.keep_vlans) or {}) do
 		local n = tonumber(vid) or vid
 		if not wanted_vlans[n] and cpueth then
-			M.ensure_vlan_network(cpueth, n)
+			M.ensure_vlan_network(cpueth, n, bvlan)
 			wanted_vlans[n] = true
 		end
 	end

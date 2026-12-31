@@ -256,6 +256,18 @@ config = {
 	-- an AP from this tree (mcsnoop.lua).
 	igmp_snooping = false,
 
+	-- Per-port VLAN via bridge-vlan on DSA boards whose switch ASIC breaks
+	-- the default bridge-move (mt7531, measured on a Buffalo WSR-3200AX4S:
+	-- assigned sockets blackhole unicast, and the learning-off workaround
+	-- floods the main network). true makes openUF generate the whole
+	-- `config bridge-vlan` table on br-lan from the controller's port
+	-- assignments and move management to br-lan.<mgmt vlan> in the same
+	-- commit; false (the default) keeps the bridge-move every verified
+	-- mt7530 board runs. Enabling it on a board with hand-written
+	-- bridge-vlan sections is refused until they are removed.
+	-- switchvlan.lua's bvlan section has the traps and the evidence.
+	bridge_vlan_ports = false,
+
 	-- RTS/CTS, per band: frames longer than this many bytes are announced
 	-- with an RTS first. A UniFi AP turns RTS on (enablertscts on a U6 Pro);
 	-- OpenWrt leaves it off. It costs a little airtime per frame and saves
