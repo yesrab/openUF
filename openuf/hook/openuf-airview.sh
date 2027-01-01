@@ -34,7 +34,8 @@ AIRVIEW_REPO=${OPENUF_AIRVIEW_REPO:-yesrab/openuf-airview}
 # Nothing older than v0.1.2 works on a device: 0.1.0 linked OpenWrt's OpenSSL,
 # which is built without DTLS, so every handshake failed; 0.1.1 sent text
 # frames and the controller's page only decodes binary ones (AP2, 2027-01-02).
-AIRVIEW_TAG=v0.1.2
+# v0.2.0 is the first with a reader for a real radio (mt76's raw IQ capture).
+AIRVIEW_TAG=v0.2.0
 
 ROOT=${OPENUF_AIRVIEW_ROOT:-}
 RUN=$ROOT/tmp
@@ -44,6 +45,10 @@ PKG_DIR=$ROOT/usr/lib/openuf
 TAR_DIR=$ROOT/opt/openuf
 BIN=$ROOT/usr/bin/openuf-rtc
 SOURCE=$ROOT/usr/libexec/openuf-airview/source
+# airview's reader for MediaTek radios, and where a driver that can capture
+# shows it. Stock mt7915e has no such file.
+ICAP=$ROOT/usr/libexec/openuf-airview/icap
+DEBUGFS=$ROOT/sys/kernel/debug/ieee80211
 SHIPPED=$ROOT/usr/share/openuf-airview/airview.lua
 RELEASE_FILE=$ROOT/etc/openwrt_release
 PKG_FILE=${OPENUF_AIRVIEW_FILE:-}
@@ -186,11 +191,20 @@ do_status() {
 	sed 's/#.*//' "$STATE_DIR/airview.conf" 2>/dev/null | grep -qE '^[[:space:]]*test[[:space:]]*=[[:space:]]*1[[:space:]]*$' && _test=1
 	_installed=0
 	[ "$_helper" = 1 ] && [ "$_plugin" = 1 ] && [ "$_enabled" = 1 ] && _installed=1
-	printf '{"state":"%s","step":%s,"message":%s,"installed":%s,"version":%s,"pinned":"%s","helper":%s,"plugin":%s,"enabled":%s,"supported":%s,"test_source":%s,"arch":%s,"series":%s,"log":%s}\n' \
+	# How many radios airview can measure. -e, never a read: reading the
+	# file runs a capture. Counted the way the plugin's probe decides, so
+	# the page does not promise a radio the controller is not told about.
+	_radios=0
+	if [ -x "$ICAP" ]; then
+		for _f in "$DEBUGFS"/*/mt76/icap; do
+			[ -e "$_f" ] && _radios=$((_radios + 1))
+		done
+	fi
+	printf '{"state":"%s","step":%s,"message":%s,"installed":%s,"version":%s,"pinned":"%s","helper":%s,"plugin":%s,"enabled":%s,"supported":%s,"test_source":%s,"radios":%s,"arch":%s,"series":%s,"log":%s}\n' \
 		"$_state" "$(json_str "$_step")" "$(json_str "$_msg")" \
 		"$(json_bool "$_installed")" "$(json_str "$_ver")" "$AIRVIEW_TAG" \
 		"$(json_bool "$_helper")" "$(json_bool "$_plugin")" "$(json_bool "$_enabled")" \
-		"$(json_bool "$_hooks")" "$(json_bool "$_test")" \
+		"$(json_bool "$_hooks")" "$(json_bool "$_test")" "$_radios" \
 		"$(json_str "$(dev_arch)")" "$(json_str "$(dev_series)")" \
 		"$(json_str "$(tail -n 60 "$LOG" 2>/dev/null)")"
 }

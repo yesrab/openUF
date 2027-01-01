@@ -439,7 +439,7 @@ function airviewButton(st) {
 	return E('button', { 'class': 'btn cbi-button cbi-button-positive', 'click': function() {
 		ui.showModal(label, [
 			E('p', {}, _('airview %s (GPL-3.0-or-later) is downloaded from GitHub as a package for this device (%s, OpenWrt %s) and checked against its published checksum. It adds a WebRTC helper (about 2 MB of flash) and an openUF plugin.').format(st.pinned || '', st.arch || '?', st.series || '?')),
-			E('p', {}, _('The Spectrum Analyzer only appears in the controller for a radio airview can read spectrum data from, and no radio is supported yet, so for now it installs and does nothing. openUF restarts once, and the device needs internet access. To remove it later, run openuf airview --remove on the device.')),
+			E('p', {}, _('The Spectrum Analyzer only appears in the controller for a radio airview can measure. Today that is MediaTek MT7981 and MT7986 with a WiFi driver that has the raw capture patch, which OpenWrt does not ship yet. On any other device it installs and does nothing. openUF restarts once, and the device needs internet access. To remove it later, run openuf airview --remove on the device.')),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
 				E('button', { 'class': 'btn cbi-button-positive', 'click': ui.createHandlerFn(this, function() {
@@ -482,12 +482,16 @@ function airviewBlock() {
 			[ _('openUF plugin'), (st.plugin && st.enabled) ? yes(_('installed and enabled'))
 				: no(st.plugin ? _('installed, not enabled') : _('not installed')) ]
 		];
-		// Said in words, not as a status label: synthetic data in the
-		// controller must not pass for a measurement.
+		// Synthetic data in the controller must not pass for a measurement:
+		// the success label is for measured radios only. The plugin drops
+		// its test source when a radio can be measured, so that comes first.
+		// `radios` is absent from an openuf older than airview 0.2.0's pin.
 		if (st.installed)
-			rows.push([ _('Spectrum data'), st.test_source
+			rows.push([ _('Spectrum data'), st.radios > 0
+				? yes(_('measured on this device, radios: %d').format(st.radios))
+				: st.test_source
 				? E('span', { 'class': 'label warning' }, _('test source: made-up data, not a measurement'))
-				: no(_('no supported radio yet, so nothing is shown in the controller')) ]);
+				: no(_('no radio here can be measured, so nothing is shown in the controller')) ]);
 		const parts = [ table(rows) ];
 		if (st.state == 'failed' && st.message)
 			parts.push(E('p', {}, _('The last install didn\'t finish: %s').format(st.message)));
