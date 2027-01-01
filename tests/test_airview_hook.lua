@@ -79,6 +79,7 @@ return {
 			assert_eq(st.enabled, false, "not enabled")
 			assert_eq(st.supported, true, "this openUF has the callbacks")
 			assert_eq(st.test_source, false, "no test source")
+			assert_eq(st.radios, 0, "no radio to measure")
 			assert_eq(st.arch, "aarch64_cortex-a53", "the architecture a package is picked by")
 			assert_eq(st.series, "25.12", "and the release series")
 			assert_contains(st.pinned, "v", "the release it would install")
@@ -207,6 +208,25 @@ return {
 			assert_contains(apk, "apk del openuf-airview", "the package was removed")
 			assert_eq(st.installed, false, "status: not installed")
 			assert_eq(st.state, "idle", "and no stale result")
+		end
+	},
+	{
+		name = "airview hook: a radio counts as measurable only with the capture file and airview's reader",
+		fn = function()
+			local root, run = device()
+			sh("mkdir -p " .. root .. "/sys/kernel/debug/ieee80211/phy0/mt76 "
+				.. root .. "/sys/kernel/debug/ieee80211/phy1/mt76 "
+				.. root .. "/sys/kernel/debug/ieee80211/phy2 " .. root .. "/usr/libexec/openuf-airview")
+			write(root .. "/sys/kernel/debug/ieee80211/phy0/mt76/icap", "")
+			write(root .. "/sys/kernel/debug/ieee80211/phy1/mt76/icap", "")
+			-- the patched driver alone: nothing reads it
+			local before = cjson.decode(run("--status"))
+			write(root .. "/usr/libexec/openuf-airview/icap", "#!/bin/sh\n")
+			sh("chmod +x " .. root .. "/usr/libexec/openuf-airview/icap")
+			local after = cjson.decode(run("--status"))
+			sh("rm -rf " .. root)
+			assert_eq(before.radios, 0, "no reader, no radio")
+			assert_eq(after.radios, 2, "the two phys with the file, not the third")
 		end
 	},
 	{

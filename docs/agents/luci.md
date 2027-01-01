@@ -56,8 +56,11 @@ prefixes and `/etc/config/openuf` are in [installers.md](installers.md).
   section then says to update openUF and shows no button.
 - **The overview's "Spectrum Analyzer" section** (`airviewBlock`, 2027-01-01) is `roamingBlock`
   again for `openuf airview`: read once, `--start` detached, `--status` polled in a modal.
-  It never shows a success label for spectrum data: with the plugin's test source on it says
-  "TEST SOURCE" in a warning label, and otherwise that nothing is offered to the controller.
+  Its success label for spectrum data is for measured radios only (`st.radios`, counted by the
+  hook the way the plugin's probe decides: airview's `icap` reader installed and a phy with
+  mt76's `icap` debugfs file, tested with `-e` because reading that file runs a capture).
+  With the plugin's test source on it says so in a warning label, and otherwise that no radio
+  can be measured.
   `st.supported == false` (an openUF without the plugin callbacks) hides the button. Seen in
   the test VM on Bootstrap (2027-01-01) in its not-installed and failed-install states; the
   installed states have not been seen, no package exists yet.
