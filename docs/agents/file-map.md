@@ -57,6 +57,8 @@ openuf/
   applyguard.lua    rollback of a config push that broke the AP (opt-in): the copy in
                     /etc/openuf/rollback, the verdict (hostapd serving + an answered inform),
                     the restore
+  pathmon.lua       path monitoring (fw3_caps 0x40): the pushed pathmon.* section, detached
+                    ping batches folded into latency/jitter/loss, the inform's pathmon object
   nrlist.lua        the 802.11k neighbour list: scanned siblings and the other band into
                     hostapd's rrm_nr_set; inert where usteer runs
   devlogin.lua      Device SSH Authentication (opt-in): the pushed users.* login as a uid-0

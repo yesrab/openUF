@@ -242,6 +242,70 @@ return {
 		end
 	},
 	{
+		name = "inform: a push with cfgtimeout is on trial whatever conf.lua says, for the controller's window",
+		fn = function()
+			local rec = fresh(base_files(), UP)
+			local o = {inform._applyguard, inform._state._state_file, inform._time, inform._state.save,
+				inform._status.last_ok, inform._exit, inform._write_status}
+			inform._applyguard, inform._state._state_file = guard, "/st.json"
+			local exited
+			inform._state.save = function(t) rec.files["/st.json"] = cjson.encode(t) end
+			inform._exit = function(code) exited = code end
+			inform._write_status = function() end
+			local ok, err = pcall(function()
+				local cfg = {config = {}}
+				local radios = inform._applyguard_begin({}, cfg, 300)
+				assert_eq(table.concat(radios, " "), "radio0 radio1", "guarded with the option off")
+				assert_eq(rec.files["/rb/wireless"], "W-old", "and the copy taken")
+				rec.files["/cfg/wireless"] = "W-test"
+				rec.files["/st.json"] = '{"cfgversion":"test","adopted":true}'
+				local st = {cfgversion = "test", adopted = true,
+					apply_guard = {at = 1000, radios = radios, window = 300, trial = true}}
+				-- Past this tree's own window, inside the controller's, and
+				-- no answer since the push: still waiting.
+				inform._status.last_ok = 990
+				inform._time = function() return 1000 + guard.WINDOW + 10 end
+				assert_nil(inform._applyguard_tick(st, cfg), "the controller's 300 s, not this tree's")
+				assert_eq(rec.files["/cfg/wireless"], "W-test", "nothing undone yet")
+				inform._time = function() return 1000 + 300 end
+				with_stderr(function() inform._applyguard_tick(st, cfg) end)
+				assert_eq(rec.files["/cfg/wireless"], "W-old", "cut off for the whole trial: the device went back by itself")
+				assert_eq(exited, 1, "through the ordinary restart")
+				local back = cjson.decode(rec.files["/st.json"])
+				assert_eq(back.rollback.effective, "old", "and what is running again is on record")
+				assert_eq(inform._cfgversion_effective(back), "old", "for cfgversion_effective")
+			end)
+			inform._applyguard, inform._state._state_file, inform._time, inform._state.save,
+				inform._status.last_ok, inform._exit, inform._write_status =
+				o[1], o[2], o[3], o[4], o[5], o[6], o[7]
+			if not ok then error(err, 0) end
+		end
+	},
+	{
+		name = "inform: a trial the controller can still reach is left to the controller",
+		fn = function()
+			local rec = fresh(base_files(), UP)
+			local o = {inform._applyguard, inform._state._state_file, inform._time, inform._state.save,
+				inform._status.last_ok}
+			inform._applyguard, inform._state._state_file = guard, "/st.json"
+			inform._state.save = function() end
+			local ok, err = pcall(function()
+				local cfg = {config = {}}
+				local st = {cfgversion = "test", adopted = true}
+				st.apply_guard = {at = 1000, radios = inform._applyguard_begin(st, cfg, 300), window = 300, trial = true}
+				inform._status.last_ok = 1030
+				inform._time = function() return 1000 + guard.SETTLE end
+				local v
+				with_stderr(function() v = inform._applyguard_tick(st, cfg) end)
+				assert_eq(v, "confirmed", "answered since the push with the radios up: it did not cut the device off")
+				assert_false(guard.have_snapshot(), "and a rollback of the site is the controller's ordinary push")
+			end)
+			inform._applyguard, inform._state._state_file, inform._time, inform._state.save,
+				inform._status.last_ok = o[1], o[2], o[3], o[4], o[5]
+			if not ok then error(err, 0) end
+		end
+	},
+	{
 		name = "inform: a second push while the first is undecided keeps the last confirmed copy",
 		fn = function()
 			local rec = fresh(base_files(), UP)

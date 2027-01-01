@@ -1764,11 +1764,37 @@ end
 -- This is the "which way is the controller" question, and both uplink
 -- detectors are only different ways of asking the switch where that MAC
 -- lives: swconfig's ARL table on ath79, the bridge FDB on DSA.
-function M._default_gateway_mac()
-	local gw_ip = uplink_memo("default_gw_ip", function()
+function M.default_gateway_ip()
+	return uplink_memo("default_gw_ip", function()
 		return tostring(M._run_cmd("ip route show default") or "")
 			:match("default%s+via%s+(%d+%.%d+%.%d+%.%d+)")
 	end)
+end
+
+-- MAC -> {IPv6 addresses} from the kernel's neighbour table, once per pass.
+-- An AP is a bridge and is told nobody's addresses: these are the ones it
+-- learnt from frames addressed to itself or to everybody (neighbour and
+-- router solicitations), so a client can be missing or show only its
+-- link-local address. FAILED and INCOMPLETE rows have no MAC and fall out
+-- on the pattern.
+function M.ip6_by_mac()
+	return pass_memo("ip6_by_mac", function()
+		local by_mac = {}
+		local out = tostring(M._run_cmd("ip -6 neigh show") or "")
+		for line in out:gmatch("[^\n]+") do
+			local ip, mac = line:match("^([%x:]+)%s.-lladdr%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+			if ip and mac then
+				mac = mac:lower()
+				by_mac[mac] = by_mac[mac] or {}
+				if #by_mac[mac] < 8 then by_mac[mac][#by_mac[mac] + 1] = ip end
+			end
+		end
+		return by_mac
+	end)
+end
+
+function M._default_gateway_mac()
+	local gw_ip = M.default_gateway_ip()
 	if not gw_ip then return nil end
 	local arp_out = arp_text()
 	if not arp_out then return nil end
