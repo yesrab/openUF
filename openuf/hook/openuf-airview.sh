@@ -31,7 +31,10 @@
 #   OPENUF_AIRVIEW_ROOT   a scratch root every path is taken under (tests)
 
 AIRVIEW_REPO=${OPENUF_AIRVIEW_REPO:-yesrab/openuf-airview}
-AIRVIEW_TAG=v0.1.0
+# Nothing older than v0.1.2 works on a device: 0.1.0 linked OpenWrt's OpenSSL,
+# which is built without DTLS, so every handshake failed; 0.1.1 sent text
+# frames and the controller's page only decodes binary ones (AP2, 2027-01-02).
+AIRVIEW_TAG=v0.1.2
 
 ROOT=${OPENUF_AIRVIEW_ROOT:-}
 RUN=$ROOT/tmp
